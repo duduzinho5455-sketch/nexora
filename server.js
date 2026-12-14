@@ -1177,11 +1177,17 @@ async function driveRetention(tk) {
   }
 }
 function backupSchedule() {
+  let tried = 0;
   const tick = () => {
-    if (Date.now() - backupState.last >= BACKUP_EVERY && !backupState.running) backupNow("auto").catch(e => { console.error("Backup falhou:", e.message); if (!/conferência/.test(e.message)) backupNotify("O backup automático falhou: " + e.message); });
+    // último 23:59 de Brasília (02:59 UTC) que já passou
+    const day = 86400e3, at = (2 * 60 + 59) * 60e3;
+    const mark = Math.floor((Date.now() - at) / day) * day + at;
+    if (backupState.last >= mark || backupState.running || Date.now() - tried < 30 * 60e3) return;
+    tried = Date.now();
+    backupNow("auto").catch(e => { console.error("Backup falhou:", e.message); if (!/conferência/.test(e.message)) backupNotify("O backup automático falhou: " + e.message); });
   };
-  setTimeout(tick, 2 * 60e3);                // logo depois de ligar (se o último tiver mais de 1 dia)
-  setInterval(tick, 30 * 60e3).unref();
+  setTimeout(tick, 2 * 60e3);                // ao ligar: faz o backup atrasado, se houver
+  setInterval(tick, 60e3).unref();
 }
 async function serveBackup(req, res, id) {
   const a = userFromBearer(req);

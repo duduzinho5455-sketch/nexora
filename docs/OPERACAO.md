@@ -67,7 +67,7 @@ Sem `DATABASE_URL`, tudo fica em `data/nexora.json` (só para testes locais).
 ## 4. Backup e restauração
 
 **Automático:**
-- Uma cópia por dia, com contas, servidores, pedidos e todas as mensagens.
+- Uma cópia por dia, às 23:59 de Brasília (se o servidor estiver dormindo, sai cerca de 2 minutos depois que ele acordar), com contas, servidores, pedidos e todas as mensagens.
 - Cada cópia é **conferida** depois de gravada: o servidor abre, descompacta e compara o SHA-256. Só então as antigas são apagadas.
 - No banco ficam as 3 últimas, mais as cópias "antes de atualização", que ficam 30 dias.
 - Cópias externas:
