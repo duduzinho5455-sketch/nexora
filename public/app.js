@@ -117,11 +117,11 @@ const EMOJIS = "😀 😂 🤣 😊 😍 🥰 😎 🤩 🥳 😅 😭 😤 😡
 const QUICK = ["👍", "😂", "❤️"];
 const SYS = { ocreate: "abriu este pedido. A equipe vai conferir se o Pix caiu na conta.", oreview: "colocou o pedido em análise. 🔎", oapprove: "aprovou o pagamento e liberou o plano! 🎉", oreject: "recusou o pedido.", oexpire: "— o pedido expirou depois de 7 dias sem resposta. Se você pagou, avise aqui que a equipe confere.", join: "entrou no servidor. Deem as boas-vindas! 🎉", gcreate: "criou o grupo. 🎉", gjoin: "entrou no grupo. 👋", gleave: "saiu do grupo.", gname: "mudou o nome do grupo." };
 const QUALITY = {
-  "720": { label: "720p", sub: "30 FPS · leve", w: 1280, h: 720, fps: 30, br: 2500000 },
-  "720-60": { label: "720p", sub: "60 FPS · jogo leve", w: 1280, h: 720, fps: 60, br: 4500000, tag: "COOP" },
-  "1080": { label: "1080p", sub: "30 FPS · nítido", w: 1920, h: 1080, fps: 30, br: 4500000 },
-  "1080-60": { label: "1080p", sub: "60 FPS · fluido", w: 1920, h: 1080, fps: 60, br: 8000000, tag: "GAMES" },
-  "src": { label: "Fonte", sub: "até 1440p · 60 FPS", w: 2560, h: 1440, fps: 60, br: 12000000, tag: "MÁX" }
+  "720": { label: "720p", sub: "30 FPS · leve", w: 1280, h: 720, fps: 30, br: 3500000 },
+  "720-60": { label: "720p", sub: "60 FPS · jogo leve", w: 1280, h: 720, fps: 60, br: 6000000, tag: "COOP" },
+  "1080": { label: "1080p", sub: "30 FPS · nítido", w: 1920, h: 1080, fps: 30, br: 6000000 },
+  "1080-60": { label: "1080p", sub: "60 FPS · fluido", w: 1920, h: 1080, fps: 60, br: 10000000, tag: "GAMES" },
+  "src": { label: "Fonte", sub: "até 1440p · 60 FPS", w: 2560, h: 1440, fps: 60, br: 16000000, tag: "MÁX" }
 };
 const TEMPLATES = {
   friends: { name: "Amigos", icon: "🎉", desc: "Bate-papo, memes e call" },
@@ -839,7 +839,7 @@ function renderVoicePanel() {
   const waiting = V.joining || peers.some(p => !["connected", "closed"].includes(p.pc.connectionState));
   el.classList.remove("hidden");
   el.innerHTML = `<div class="vp-row"><div class="vp-status"><b class="${failed || waiting ? "wait" : ""}" data-ping data-tip="${V.ping != null ? `Latência: ${V.ping} ms` : "Medindo latência…"}">${ic("signal", "sm")}${failed ? "Reconectando…" : waiting ? "Conectando…" : "Voz conectada"}</b><small data-act="open-ch" data-id="${V.channelId}">${c && c.dm ? `📞 Chamada privada · ${esc(dmTitle(c))}` : `${esc(c?.name || "")} / ${esc(s?.name || "")}`}</small></div><button class="icon-btn" data-act="voice-leave" data-tip="Desconectar">${ic("phoneOff")}</button></div>
-    <div class="vp-actions"><button class="btn${V.cam ? " on" : ""}" data-act="cam">${ic(V.cam ? "camera" : "cameraOff", "sm")}Câmera</button><button class="btn${V.screen ? " on" : ""}" data-act="share">${ic("monitorUp", "sm")}${V.screen ? "Ao vivo" : "Tela"}</button></div>`;
+    <div class="vp-actions"><button class="btn${V.cam ? " on" : ""}" data-act="cam">${ic(V.cam ? "camera" : "cameraOff", "sm")}Câmera</button>${canFlipCam() ? `<button class="btn" data-act="cam-flip" data-tip="Trocar entre câmera frontal e traseira">${ic("refresh", "sm")}Virar</button>` : ""}<button class="btn${V.screen ? " on" : ""}" data-act="share">${ic("monitorUp", "sm")}${V.screen ? "Ao vivo" : "Tela"}</button></div>`;
 }
 
 function renderTitle() {
@@ -3443,10 +3443,11 @@ function onTrack(p, e) {
     try { if ("jitterBufferTarget" in e.receiver) e.receiver.jitterBufferTarget = 0; } catch {}
   }
   if (e.track.kind === "video") {
-    // Baixa latência: o navegador mostra o quadro assim que chega (ideal para jogo e controle remoto).
+    // Baixa latência sem travar: um respiro de 120 ms absorve a oscilação da rede (com 0 ms, qualquer
+    // atraso de pacote vira travadinha na imagem). Ainda é imperceptível para jogo e controle remoto.
     try {
-      if ("jitterBufferTarget" in e.receiver) e.receiver.jitterBufferTarget = 0;
-      else if ("playoutDelayHint" in e.receiver) e.receiver.playoutDelayHint = 0;
+      if ("jitterBufferTarget" in e.receiver) e.receiver.jitterBufferTarget = 120;
+      else if ("playoutDelayHint" in e.receiver) e.receiver.playoutDelayHint = 0.12;
     } catch {}
   }
   if (e.track.kind === "audio" && p.audios.has(stream.id)) {
@@ -3561,15 +3562,16 @@ function preferCodec(tv, order) {
 }
 function screenBitrate() {
   const q = QUALITY[V.screenCfg.quality] || QUALITY["1080"];
-  return Math.max(900000, Math.round(q.br / Math.sqrt(Math.max(1, V.viewers.size))));
+  return Math.max(1500000, Math.round(q.br / Math.sqrt(Math.max(1, V.viewers.size))));
 }
 function viewerEnc(p) {
   const q = QUALITY[V.screenCfg.quality] || QUALITY["1080"], v = p.viewer || {};
   const vt = V.screen && V.screen.getVideoTracks()[0], st = vt ? vt.getSettings() : {};
   const srcH = st.height || q.h;
-  let maxH = v.mobile ? 720 : Math.max(480, Math.min(v.h || q.h, q.h));
+  // a resolução segue a tela de quem assiste (celular também: as telas de hoje passam de 1080p)
+  let maxH = Math.max(480, Math.min(v.h || q.h, q.h, v.mobile ? 1080 : q.h));
   let br = screenBitrate(), fps = q.fps;
-  if (v.mobile) { br = Math.min(br, 2500000); fps = Math.min(fps, 30); }
+  if (v.mobile) br = Math.min(br, 5000000);
   if (v.slow) { br = Math.min(br, 1200000); maxH = Math.min(maxH, 540); fps = Math.min(fps, 24); }
   return { maxBitrate: br, maxFramerate: fps, scaleResolutionDownBy: Math.max(1, srcH / maxH) };
 }
@@ -3893,7 +3895,7 @@ function addCamTo(p) {
 async function toggleCam() {
   if (!V.channelId) { toast("Entre em uma sala de voz para ligar a câmera.", "warn"); return; }
   if (V.cam) { stopCam(); return; }
-  try { V.cam = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 24, max: 30 } }, audio: false }); }
+  try { V.cam = await navigator.mediaDevices.getUserMedia({ video: camConstraints(V.camFacing || "user"), audio: false }); }
   catch { toast("Câmera indisponível.", "error"); return; }
   const t = V.cam.getVideoTracks()[0];
   if ("contentHint" in t) t.contentHint = "motion";
@@ -3901,6 +3903,51 @@ async function toggleCam() {
   await emit("voice:update", { cam: V.cam.id });
   for (const p of V.peers.values()) addCamTo(p);
   renderAll();
+}
+function camConstraints(facing, exact) {
+  return { width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 24, max: 30 }, facingMode: exact ? { exact: facing } : { ideal: facing } };
+}
+// Celular: o botão "Virar" só aparece onde dá para trocar entre câmera frontal e traseira
+function canFlipCam() { return !!V.cam && (matchMedia("(pointer: coarse)").matches || !!ANDROID); }
+let flippingCam = false;
+async function flipCam() {
+  if (!V.cam || flippingCam) return;
+  flippingCam = true;
+  const next = (V.camFacing || "user") === "user" ? "environment" : "user";
+  const old = V.cam.getVideoTracks()[0];
+  try {
+    // muitos celulares não abrem duas câmeras ao mesmo tempo: solta a atual antes de abrir a outra
+    if (old) old.stop();
+    let fresh;
+    try { fresh = await navigator.mediaDevices.getUserMedia({ video: camConstraints(next, true), audio: false }); }
+    catch { fresh = await navigator.mediaDevices.getUserMedia({ video: camConstraints(next), audio: false }); }
+    const t = fresh.getVideoTracks()[0];
+    if (!V.cam) { fresh.getTracks().forEach(x => x.stop()); return; }   // desligou a câmera enquanto trocava
+    if ("contentHint" in t) t.contentHint = "motion";
+    t.addEventListener("ended", () => stopCam());
+    // mesma MediaStream e mesmos transceivers: quem assiste continua recebendo sem renegociar
+    if (old) V.cam.removeTrack(old);
+    V.cam.addTrack(t);
+    for (const p of V.peers.values()) if (p.senders.cam && p.senders.cam.sender) await p.senders.cam.sender.replaceTrack(t).catch(() => {});
+    V.camFacing = next;
+    toast(next === "user" ? "Câmera frontal." : "Câmera traseira.", "ok", 1800);
+  } catch {
+    // não conseguiu abrir a outra câmera: volta para a que estava
+    try {
+      const back = await navigator.mediaDevices.getUserMedia({ video: camConstraints(V.camFacing || "user"), audio: false });
+      const t = back.getVideoTracks()[0];
+      if (V.cam && t) {
+        if (old) V.cam.removeTrack(old);
+        V.cam.addTrack(t);
+        t.addEventListener("ended", () => stopCam());
+        for (const p of V.peers.values()) if (p.senders.cam && p.senders.cam.sender) await p.senders.cam.sender.replaceTrack(t).catch(() => {});
+      }
+    } catch { stopCam(); }
+    toast("Não foi possível virar a câmera.", "error");
+  } finally {
+    flippingCam = false;
+    renderAll();
+  }
 }
 function stopCam(silent) {
   if (!V.cam) return;
@@ -7223,6 +7270,7 @@ const ACTIONS = {
   "status-menu": a => statusMenu(a),
   "voice-leave": leaveVoice,
   cam: toggleCam,
+  "cam-flip": flipCam,
   share: () => { if (!V.channelId) { toast("Entre em uma sala de voz para transmitir.", "warn"); return; } shareModal(); },
   "share-stop": () => stopScreen(),
   watch: a => watch(a.dataset.uid),

@@ -273,7 +273,7 @@ a:hover { text-decoration: underline; }
 .vp-status b.wait { color: var(--yellow); }
 .vp-status small { display: block; color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .vp-status small:hover { text-decoration: underline; color: var(--text-2); }
-.vp-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
+.vp-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; margin-top: 8px; }
 .vp-actions .btn { min-height: 32px; font-size: 13px; padding: 0 8px; background: var(--bg-3); }
 .vp-actions .btn.on { background: color-mix(in srgb, var(--green) 22%, var(--bg-3)); color: var(--green); }
 .user-panel { display: flex; align-items: center; gap: 4px; padding: 8px; background: var(--bg-0); border-top: 1px solid var(--line); }
