@@ -956,7 +956,7 @@ async function loadPlans() {
   const r = await emit("plans:get", {});
   if (r.error) { toast(r.error, "error"); return false; }
   S.plans = r.plans; S.pixKey = r.pixKey || "";
-  S.planMine = r.mine; S.planLast = r.last || null; S.planLog = r.log || [];
+  S.planMine = r.mine; S.planLast = r.last || null; S.planLog = r.log || []; S.ads = r.ads || null;
   for (const o of r.orders) S.orders.set(o.id, o);
   return true;
 }
@@ -978,7 +978,13 @@ function renderPremium() {
   const span = mine && mine.since ? Math.max(day, mine.until - mine.since) : 30 * day;
   const pct = mine ? Math.max(4, Math.min(100, Math.round(((mine.until - Date.now()) / span) * 100))) : 0;
   const EMO = { plus: "💠", pro: "💎", max: "👑" };
-  const sub = mine
+  const ad = S.ads && S.ads.on ? S.ads : null, hm = t => new Date(t).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+  const hrs = n => `${n} ${n === 1 ? "hora" : "horas"}`;
+  const adNote = { day: "Você já viu todos os anúncios de hoje. O limite volta à meia-noite.", full: "Você já juntou 24 horas, que é o máximo.", email: "Confirme o seu e-mail em Configurações para usar." };
+  const adBox = !ad || ad.why === "paid" ? "" : `<div class="ad-box"><div><b>VIP grátis por anúncio</b><p>Assista a um anúncio até o fim e ganhe ${hrs(ad.hours)} de VIP. ${adNote[ad.why] || `Hoje você ainda pode ver ${ad.left}.`}</p></div><button class="btn primary" data-act="ad-vip" ${ad.why ? "disabled" : ""}>Ganhar ${hrs(ad.hours)}</button></div>`;
+  const sub = mine && mine.ad
+    ? `<div class="sub-card sub-plus"><div class="sub-top"><span class="sub-emo">💠</span><div><small>VIP grátis, ganho com anúncios</small><b>Ativo até ${hm(mine.until)}</b></div></div><p>Nele a Aury responde até 15 mensagens por dia. Assinando, são 60 e o VIP dura o mês inteiro.</p></div>`
+    : mine
     ? `<div class="sub-card sub-${esc(mine.tier)}"><div class="sub-top"><span class="sub-emo">${EMO[mine.tier] || "💠"}</span><div><small>Sua assinatura</small><b>${esc(PLAN_NAME[mine.tier] || "")} <span class="ost st-ok">ativa</span></b></div><div class="sub-left"><b>${left}</b><small>${left === 1 ? "dia restante" : "dias restantes"}</small></div></div>
         <div class="sub-bar"><i style="width:${pct}%"></i></div>
         <div class="sub-dates"><span>Ativada em <b>${mine.since ? fmtDate(mine.since) : "—"}</b></span><span>Vence em <b>${fmtDate(mine.until)}</b></span></div>
@@ -989,12 +995,13 @@ function renderPremium() {
     <div class="hero prem-hero"><h1>${ic("gem", "lg")} Auryx VIP</h1><p>Apoie a Auryx Nexos e ganhe insígnia, perfil turbinado, a Aury (IA) e arquivos maiores. Pagamento por Pix, sem cartão e sem renovação automática.</p></div>
     ${pending ? `<div class="prem-alert">${ic("info")}<span>Você tem um pedido <b>${esc(pending.plan)}</b> ${statusTag(pending.status)}. A equipe confere o Pix e responde no atendimento.</span><button class="btn sm" data-act="open-ticket" data-id="${pending.id}">Abrir atendimento</button></div>` : ""}
     ${sub}
+    ${adBox}
     <div class="cycle-pick" role="tablist"><button class="${S.cycle !== "q" ? "on" : ""}" data-act="plan-cycle" data-c="m">Mensal</button><button class="${S.cycle === "q" ? "on" : ""}" data-act="plan-cycle" data-c="q">Trimestral <span class="save-tag">economize até ${Math.max(...S.plans.map(p => p.price3 ? Math.round((1 - p.price3 / (p.price * 3)) * 100) : 0))}%</span></button></div>
     <div class="plans">${S.plans.map(p => {
-      const q = S.cycle === "q" && p.price3, active = mine && mine.tier === p.tier, feat = p.tier === "plus";
+      const q = S.cycle === "q" && p.price3, active = mine && !mine.ad && mine.tier === p.tier, feat = p.tier === "plus";
       const days = q ? 90 : 30, price = q ? p.price3 : p.price;
       const off = q ? Math.round((1 - p.price3 / (p.price * 3)) * 100) : 0;
-      const change = mine && !active ? `<small class="plan-note">Os dias que faltam do seu plano atual viram dias deste, pelo valor.</small>` : "";
+      const change = mine && !mine.ad && !active ? `<small class="plan-note">Os dias que faltam do seu plano atual viram dias deste, pelo valor.</small>` : "";
       return `<div class="plan plan-${p.tier}${feat ? " featured" : ""}${active ? " current" : ""}">${feat ? `<span class="plan-flag">Oficial · mais escolhido</span>` : ""}${active ? `<span class="plan-flag cur">Seu plano</span>` : ""}
         <div class="plan-emo">${EMO[p.tier] || "💠"}</div><h3>${esc(p.name)}</h3><div class="price"><b>${fmtMoney(price)}</b><small>${q ? "/3 meses" : "/mês"}</small></div>
         ${q ? `<div class="price-sub"><s>${fmtMoney(p.price * 3)}</s> <span class="save-tag">-${off}%</span> · ${fmtMoney(Math.round(p.price3 / 3))}/mês</div>` : `<div class="price-sub">ou ${fmtMoney(p.price3)} no trimestral</div>`}
@@ -1096,6 +1103,19 @@ function openTicket(orderId) {
 }
 
 /* --- painel ADM --- */
+function admAds(a) {
+  const days = Object.entries(a.days || {}).sort().slice(-7), total = days.reduce((n, d) => n + d[1], 0);
+  return `<div class="sys-card" data-ads><h3>${ic("gem", "sm")} VIP por anúncio</h3>
+    <p class="hint">A pessoa assiste a um anúncio do Google AdSense e ganha horas de VIP. Você recebe pelo AdSense. Os dois IDs aparecem na sua conta, em Anúncios.</p>
+    <div class="toggle-row"><span><b>Ligado para todo mundo</b><small>Só ligue depois que o Google aprovar o site</small></span><label class="switch"><input type="checkbox" data-ad="on" ${a.on ? "checked" : ""}><i></i></label></div>
+    <div class="toggle-row"><span><b>Modo de teste</b><small>Mostra anúncio de teste e não gera ganho. Desligue para valer</small></span><label class="switch"><input type="checkbox" data-ad="test" ${a.test !== false ? "checked" : ""}><i></i></label></div>
+    <label class="field" style="margin-top:12px"><span>ID de editor</span><input data-ad="client" maxlength="30" placeholder="pub-0000000000000000" value="${esc(a.client || "")}"></label>
+    <label class="field"><span>ID do bloco com recompensa</span><input data-ad="slot" inputmode="numeric" maxlength="14" placeholder="só números" value="${esc(a.slot || "")}"></label>
+    <div class="row-2"><label class="field"><span>Horas por anúncio</span><input data-ad="hours" type="number" min="1" max="24" value="${+a.hours || 1}"></label><label class="field"><span>Anúncios por dia</span><input data-ad="daily" type="number" min="1" max="10" value="${+a.daily || 5}"></label></div>
+    <label class="field"><span>E-mail de contato (aparece na página de privacidade)</span><input data-ad="contact" type="email" maxlength="120" value="${esc(a.contact || "")}"></label>
+    <small class="hint" style="display:block;margin:-4px 0 12px">Anúncios vistos nos últimos 7 dias: ${total}. Páginas: <a href="/vip-gratis" target="_blank" rel="noopener">VIP grátis</a>, <a href="/privacidade" target="_blank" rel="noopener">Privacidade</a>${a.client ? `, <a href="/ads.txt" target="_blank" rel="noopener">ads.txt</a>` : ""}.</small>
+    <button class="btn primary" data-act="sys-save" data-part="ads">Salvar anúncios</button></div>`;
+}
 // E-mail: remetente, último envio, motivo exato da última falha (com o que fazer) e botão de teste
 function admMail(d, on) {
   const ok = (b, t) => `<span class="ost ${b ? "st-ok" : "st-bad"}">${t}</span>`;
@@ -1229,6 +1249,7 @@ async function renderAdmin(soft) {
         <label class="field"><span>Chave Pix (usada quando o plano não tem link)</span><input data-sys="pixKey" maxlength="140" placeholder="e-mail, telefone, CPF/CNPJ ou chave aleatória" value="${esc(st.pixKey || "")}"></label>
         <details><summary>Links de cobrança por plano</summary>${["plus", "pro", "max"].map(t => linkRow(t, "m", `${PLAN_NAME[t]} · mensal`) + linkRow(t, "q", `${PLAN_NAME[t]} · trimestral`)).join("")}</details>
         <button class="btn primary" data-act="sys-save" data-part="pay">Salvar pagamentos</button></div>
+      ${admAds(st.ads || {})}
       <div class="sys-card danger-card"><h3>📢 Aviso fixado</h3>
         ${st.announce ? `<p><b>${esc(st.announce.title)}</b><br><small class="hint">por ${esc(st.announce.by || "?")} em ${new Date(st.announce.at).toLocaleString("pt-BR")} — aparece uma vez para cada pessoa ao entrar.</small></p><button class="btn" data-act="sys-ann-clear">Tirar o aviso fixado</button>` : `<p class="hint">Nenhum aviso fixado. Use <b>📢 Aviso geral</b> com a opção "fixar".</p>`}
         <h3 style="margin-top:20px">🔐 Desconexão geral</h3>
@@ -3010,6 +3031,11 @@ function connect() {
   sock.on("call:fx", onCallFx);
   sock.on("plan:notice", ({ kind, tier, until }) => {
     const n = PLAN_NAME[tier] || "plano";
+    if (kind === "ad" || kind === "ad-end") {
+      toast(kind === "ad" ? `VIP liberado até ${new Date(until).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}.` : "Seu VIP grátis acabou. Você pode ver outro anúncio ou assinar em VIP.", kind === "ad" ? "ok" : "info", 6000);
+      if (S.view === "premium") loadPlans().then(renderPremium);
+      return;
+    }
     if (kind === "soon") toast(`Seu ${n} vence em ${fmtDate(until)}. Renove em Premium para não perder os benefícios.`, "warn", 9000);
     else toast(`Seu ${n} venceu. Os benefícios foram pausados — nada foi apagado.`, "warn", 9000);
     if (S.view === "premium") loadPlans().then(renderPremium);
@@ -7492,11 +7518,21 @@ const ACTIONS = {
     const root = $("#adminView"), part = a.dataset.part, data = {};
     if (part === "access") { data.regOpen = root.querySelector('[data-sys="regOpen"]').checked; data.maintenance = root.querySelector('[data-sys="maintenance"]').value.trim(); }
     if (part === "pay") { data.pixKey = root.querySelector('[data-sys="pixKey"]').value.trim(); data.links = Object.fromEntries($$("[data-link]", root).map(i => [i.dataset.link, i.value.trim()])); }
+    if (part === "ads") { data.ads = {}; for (const i of $$("[data-ads] [data-ad]", root)) data.ads[i.dataset.ad] = i.type === "checkbox" ? i.checked : i.value.trim(); }
     if (part === "min") data.minApp = { android: root.querySelector('[data-min="android"]').value.trim(), desktop: root.querySelector('[data-min="desktop"]').value.trim(), graceMin: +root.querySelector('[data-min="grace"]').value || 0 };
     if (part === "min-off") data.minApp = null;
     if (data.maintenance && !(await confirmBox({ title: "Ligar manutenção", html: "Todo mundo que não é ADM vai ser desconectado agora e só volta quando você desligar.", ok: "Ligar manutenção" }))) return;
     const r = await emit("admin:settings:save", data);
     if (r.error) toast(r.error, "error"); else { toast("Sistema atualizado.", "ok"); renderAdmin(true); }
+  },
+  "ad-vip": async a => {
+    a.classList.add("loading");
+    const r = await emit("ads:link", {});
+    a.classList.remove("loading");
+    if (r.error) { toast(r.error, "warn", 5000); if (await loadPlans()) renderPremium(); return; }
+    const h = `${r.hours} ${r.hours === 1 ? "hora" : "horas"}`;
+    modal({ title: `Ganhar ${h} de VIP`, sub: "O anúncio abre numa página da Auryx, no navegador", body: `<p style="color:var(--text-2)">Assista até o fim para ganhar <b>${h} de VIP</b>. Se fechar antes, nada é cobrado nem perdido, só não conta. O link vale por 15 minutos.</p><div class="modal-foot"><button class="btn ghost" data-close>Agora não</button><a class="btn primary" href="${esc(r.url)}" target="_blank" rel="noopener" data-go>Abrir o anúncio</a></div>`,
+      onMount(m, close) { m.querySelector("[data-go]").addEventListener("click", () => setTimeout(close, 50)); } });
   },
   "sys-ann-clear": async () => { const r = await emit("admin:announce:clear", {}); if (r.error) toast(r.error, "error"); else { toast("Aviso fixado removido.", "ok"); renderAdmin(true); } },
   "sys-logout-all": () => {

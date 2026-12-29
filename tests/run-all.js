@@ -26,6 +26,7 @@ const suites = [
   ["controle-mapeamento.test.js", "Controle do navegador -> controle de Xbox"],
   ["controle-aba.test.js", "Co-op: controles nunca viram teclado + aba Controles (Jogador 1, 2…)"],
   ["seguranca.test.js", "Segurança: velha no servidor, login por IP + conta, backup sem chave e teclas do co-op"],
+  ["anuncios.test.js", "VIP por anúncio: regras, código de uso único e planos pagos"],
   ["musica.test.js", "Música: fila no servidor, disputas e playlists"],
   ["midia.test.js", "Mídia: codecs, buffer, tela parada e servidores ICE"],
   ["jogos.test.js", "Jogos próprios: arquivos, capas e catálogo"],

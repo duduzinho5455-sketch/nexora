@@ -123,6 +123,7 @@ async function loadDb() {
   db.mods = Array.isArray(db.mods) ? db.mods : [];   // Moderadores: cargo básico (backups), nomeado pelo ADM Supremo
   db.migrations = Array.isArray(db.migrations) ? db.migrations : [];
   db.settings = Object.assign({ regOpen: true, maintenance: "", pixKey: "", links: {}, minApp: null, announce: null }, db.settings || {});
+  db.settings.ads = { ...ADS.DEFAULTS, ...db.settings.ads };
   db.metrics = Array.isArray(db.metrics) ? db.metrics : [];
   // conversas antigas com a Aury guardavam até 200 mensagens por pessoa; agora ficam as últimas 80
   for (const st of Object.values(db.ai || {})) if (st && Array.isArray(st.msgs) && st.msgs.length > 80) st.msgs.splice(0, st.msgs.length - 80);
@@ -524,6 +525,8 @@ function gameOf(u) {
 /* Planos Premium (pagos por Pix, liberados só por um ADM)             */
 /* ------------------------------------------------------------------ */
 // price = mensal (30 dias) · price3 = trimestral (90 dias, com desconto)
+const ADS = require("./lib/anuncios");        // VIP por anúncio (desligado até o ADM Supremo configurar)
+const adTokens = ADS.createTokens();
 const PLANS = {
   plus: { tier: "plus", name: "VIP", price: 599, price3: 1499, rank: 1, link: "https://nubank.com.br/cobrar/577jqn/6af86b8d-a317-400e-85ce-bfb41001dfa5",
     benefits: ["Insígnia VIP 💠 e nome colorido nos chats", "Destaque na lista de membros", "Cores do perfil em degradê", "Status personalizado com emoji", "Mensagens de até 5.000 caracteres", "Aury, a IA: 60 mensagens por dia", "Arquivos de até 15 MB"] },
@@ -625,8 +628,9 @@ const MIME = {
 const fileCache = new Map();
 
 async function serveStatic(req, res, pathname) {
-  const SITE = { "/site": 1, "/baixar": 1, "/download": 1, "/sobre": 1 };   // site de apresentação
-  const rel = SITE[pathname.replace(/\/+$/, "")] ?"/site.html" : pathname === "/" || !path.extname(pathname) ? "/index.html" : pathname;
+  const PAGES = { "/site": "/site.html", "/baixar": "/site.html", "/download": "/site.html", "/sobre": "/site.html", "/vip-gratis": "/vip-gratis.html", "/privacidade": "/privacidade.html" };   // páginas públicas
+  const page = PAGES[pathname.replace(/\/+$/, "")];
+  const rel = page ? page : pathname === "/" || !path.extname(pathname) ? "/index.html" : pathname;
   const file = path.join(PUBLIC_DIR, path.normalize(rel).replace(/^[/\\]+/, ""));
   if (!file.startsWith(PUBLIC_DIR + path.sep)) { res.writeHead(403); res.end(); return; }
   let st;
@@ -656,7 +660,7 @@ async function serveStatic(req, res, pathname) {
     "cross-origin-opener-policy": "same-origin-allow-popups",
     // Proteção contra script injetado em MODO DE OBSERVAÇÃO: não bloqueia nada, só avisa (/api/csp)
     // o que seria bloqueado. Depois de um tempo sem avisos estranhos, dá para trocar para a proteção de verdade.
-    ...(/html/.test(entry.type) ? { "content-security-policy-report-only": CSP_WATCH } : {}),
+    ...(/html/.test(entry.type) && rel !== "/vip-gratis.html" ? { "content-security-policy-report-only": CSP_WATCH } : {}),
     ...(process.env.RENDER || process.env.NODE_ENV === "production" ? { "strict-transport-security": "max-age=15552000" } : {})
   };
   if (req.headers["if-none-match"] === entry.etag) { res.writeHead(304, headers); res.end(); return; }
@@ -850,12 +854,56 @@ function userFromCookie(req) {
   return a && !a.user.banned ? a.user : null;
 }
 const meView = u => ({ ...pubUser(u), statusPref: u.status || "online", email: maskEmail(u.email), emailVerified: !!u.emailVerified, admin: isAdmin(u), supreme: isOwnerUser(u), mod: isMod(u),
-  planInfo: u.plan && planOf(u) ? { tier: u.plan.tier, until: u.plan.until } : null,
+  planInfo: u.plan && planOf(u) ? { tier: u.plan.tier, until: u.plan.until, ad: !!u.plan.ad } : null,
   accent: rankOf(u) >= NEED.accent && u.accent ? u.accent : null, accentSaved: u.accent || null, ringPref: u.ring || "",
   msgMax: MSG_MAX[rankOf(u)] });
 const { createGuard, waitText } = require("./lib/tentativas");
 const loginGuard = createGuard();          // senha errada: espera crescente por IP + conta
 setInterval(() => loginGuard.sweep(), 10 * 60e3).unref();
+
+/* ---------- VIP por anúncio: a página /vip-gratis fala com estas rotas usando só o código de uso único ---------- */
+const SITE_URL = process.env.SITE_URL || (process.env.RENDER ? "https://auryxnexos.com.br" : "");
+const adLink = uid => `${SITE_URL}/vip-gratis#${adTokens.create(uid, Date.now())}`;
+async function handleAds(req, res, step) {
+  const cfg = db.settings.ads, now = Date.now();
+  if (step === "info") return sendJson(res, 200, { on: cfg.on, hours: cfg.hours, daily: cfg.daily, contact: cfg.contact });
+  if (limited("ad:" + clientIp(req))) return sendJson(res, 429, { error: "Muitos pedidos seguidos. Aguarde um minuto." });
+  let body;
+  try { body = await readJson(req); } catch { return sendJson(res, 400, { error: "Requisição inválida." }); }
+  const tk = adTokens.get(body.c, now), u = tk && db.users[tk.uid];
+  if (!u || u.banned) return sendJson(res, 410, { error: "Este link venceu ou já foi usado. Abra a Auryx, entre em VIP e peça outro.", code: "link" });
+  const st = ADS.status(u, cfg, now);
+  if (st.why) return sendJson(res, 409, { error: AD_WHY[st.why], code: st.why });
+  if (step === "abrir") return sendJson(res, 200, { name: u.username, hours: st.hours, left: st.left, client: cfg.client, slot: cfg.slot, test: cfg.test });
+  if (step === "comecar") { adTokens.begin(body.c, now); return sendJson(res, 200, { ok: true }); }
+  const done = adTokens.finish(body.c, now);
+  if (done.error) return sendJson(res, 409, { error: "O anúncio terminou rápido demais para contar. Tente de novo.", code: "cedo" });
+  const plan = ADS.reward(u, cfg, now);
+  cfg.days = ADS.count(cfg.days, now);
+  save();
+  emitToPeers(u.id, "user:update", { user: pubUser(u) });
+  io.to("u:" + u.id).emit("me:update", { me: meView(u) });
+  io.to("u:" + u.id).emit("plan:notice", { kind: "ad", tier: plan.tier, until: plan.until });
+  const next = ADS.status(u, cfg, now);
+  sendJson(res, 200, { until: plan.until, left: next.left, next: next.why ? "" : adTokens.create(u.id, now) });
+}
+const AD_WHY = {
+  off: "O VIP por anúncio está desligado no momento.", paid: "Você já tem um plano ativo, então não precisa assistir a anúncios.", email: "Confirme o seu e-mail na Auryx antes de ganhar VIP por anúncio.",
+  day: "Você já viu todos os anúncios de hoje. O limite volta à meia-noite.", full: "Você já juntou 24 horas de VIP, que é o máximo. Use um pouco e volte."
+};
+// o VIP por anúncio dura horas: confere a cada minuto quem acabou (a rotina vipSweep é de hora em hora)
+function adSweep() {
+  const now = Date.now();
+  adTokens.sweep(now);
+  for (const u of Object.values(db.users)) {
+    const p = u.plan;
+    if (!p || !p.ad || p.until > now || p.ended === p.until) continue;
+    p.ended = p.until; save();
+    io.to("u:" + u.id).emit("me:update", { me: meView(u) });
+    io.to("u:" + u.id).emit("plan:notice", { kind: "ad-end", tier: p.tier, until: p.until });
+    emitToPeers(u.id, "user:update", { user: pubUser(u) });
+  }
+}
 
 async function handleAuth(req, res, kind) {
   if (limited(clientIp(req))) return sendJson(res, 429, { error: "Muitas tentativas. Aguarde um minuto." });
@@ -1394,6 +1442,9 @@ const server = http.createServer(async (req, res) => {
     if (pathname.startsWith("/f/") && (req.method === "GET" || req.method === "HEAD")) return await serveFile(req, res, u.pathname, u.searchParams.get("ov") === "1");
     if (req.method === "GET" && pathname === "/api/account/export") return await handleExport(req, res);
     if (req.method === "POST" && pathname === "/api/csp") return await handleCsp(req, res);
+    const ad = req.method === "POST" && /^\/api\/anuncio\/(info|abrir|comecar|concluir)$/.exec(pathname);
+    if (ad) return await handleAds(req, res, ad[1]);
+    if (pathname === "/ads.txt") { const t = ADS.adsTxt(db.settings.ads); res.writeHead(t ? 200 : 404, { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=300" }); res.end(t || "Não encontrado"); return; }
     const bk = req.method === "GET" && pathname.match(/^\/api\/admin\/backup\/(nexora-\d+-\w+)$/);
     if (bk) return await serveBackup(req, res, bk[1]);
     if (pathname.startsWith("/api/")) return sendJson(res, 404, { error: "Rota inexistente." });
@@ -1616,7 +1667,7 @@ function vipSweep() {
   }
   for (const u of Object.values(db.users)) {
     const p = u.plan;
-    if (!p || !p.until || !PLANS[p.tier]) continue;
+    if (!p || !p.until || p.ad || !PLANS[p.tier]) continue;
     const left = p.until - now, name = PLANS[p.tier].name;
     if (left > 0 && left < 3 * 86400e3 && p.warned !== p.until) {
       p.warned = p.until; changed = true;
@@ -1790,6 +1841,7 @@ function cleanChannelName(name, type) {
 /* ------------------------------------------------------------------ */
 const AI = require("./ai");
 const AI_ID = "aury";
+const AI_AD_LIMIT = 15;                                      // VIP por anúncio: cada mensagem da Aury tem custo
 const AI_LIMIT = { plus: 60, pro: 200, max: 500 };          // mensagens por dia no bate-papo VIP
 const AI_TICKET_DAY = 25;                                   // respostas por dia em cada atendimento
 const AI_KEEP = 80;                                         // mensagens guardadas por pessoa no bate-papo
@@ -1820,6 +1872,7 @@ Regras:
 - Reembolso, valor errado, comprovante errado, cobrança em dobro ou qualquer decisão: diga que um ADM vai responder aqui.
 - Responda em no máximo 4 frases curtas.`;
 const aiTier = u => (isAdmin(u) ? "max" : planOf(u));
+const aiLimit = u => (!isAdmin(u) && u.plan && u.plan.ad && planOf(u) ? AI_AD_LIMIT : AI_LIMIT[aiTier(u)] || 0);
 function aiStore(uid) {
   db.ai = db.ai || {};
   const st = db.ai[uid] || (db.ai[uid] = { msgs: [], day: "", n: 0 });
@@ -2688,7 +2741,7 @@ io.on("connection", socket => {
     if (db.audit.length > 3000) db.audit.splice(0, db.audit.length - 3000);
   };
   const grantPlan = (u, tier, days, orderId) => {
-    const now = Date.now(), cur = planOf(u);
+    const now = Date.now(), ad = !!(u.plan && u.plan.ad), cur = ad ? "" : planOf(u);   // horas de anúncio não viram dias de plano pago
     let base = now, since = now, credit = 0;
     if (cur === tier) { base = Math.max(u.plan.until, now); since = u.plan.since || now; }
     else if (cur) credit = Math.round((u.plan.until - now) * PLANS[cur].price / PLANS[tier].price);   // troca de plano: o tempo pago que sobrou é convertido
@@ -2702,7 +2755,7 @@ io.on("connection", socket => {
   /* --- Aury: bate-papo com IA exclusivo dos assinantes --- */
   on("ai:state", () => {
     const tier = aiTier(me()), st = aiStore(uid);
-    return { on: AI.configured(), tier, limit: tier ? AI_LIMIT[tier] : 0, limits: AI_LIMIT, used: st.n, busy: aiBusy.has("c." + uid), msgs: tier ? st.msgs.slice(-AI_KEEP).map(aiMsgView) : [] };
+    return { on: AI.configured(), tier, limit: aiLimit(me()), limits: AI_LIMIT, used: st.n, busy: aiBusy.has("c." + uid), msgs: tier ? st.msgs.slice(-AI_KEEP).map(aiMsgView) : [] };
   });
   on("ai:send", ({ text }) => {
     const tier = aiTier(me());
@@ -2712,7 +2765,7 @@ io.on("connection", socket => {
     if (!text) fail("Escreva uma mensagem.");
     if (aiBusy.has("c." + uid)) fail("Espere a Aury terminar de responder.");
     const st = aiStore(uid);
-    if (st.n >= AI_LIMIT[tier]) fail(`Você usou as ${AI_LIMIT[tier]} mensagens de hoje do plano ${PLANS[tier].name}. Amanhã tem mais!${tier !== "max" ? " Nos planos maiores o limite é maior." : ""}`);
+    if (st.n >= aiLimit(me())) fail(`Você usou as ${aiLimit(me())} mensagens de hoje do plano ${PLANS[tier].name}. Amanhã tem mais!${tier !== "max" ? " Nos planos maiores o limite é maior." : ""}`);
     if (!chat()) fail("Devagar! Espere um instante.");
     const m = { id: msgId(), r: "u", t: text, ts: Date.now() };
     st.msgs.push(m);
@@ -2741,7 +2794,7 @@ io.on("connection", socket => {
     if (!AI.configured()) fail("A IA ainda não foi ligada pela equipe. Tente mais tarde.");
     if (aiBusy.has("c." + uid)) fail("Espere a Aury terminar de responder.");
     const st = aiStore(uid);
-    if (st.n >= AI_LIMIT[tier]) fail(`Você usou as ${AI_LIMIT[tier]} mensagens de hoje do plano ${PLANS[tier].name}. Amanhã tem mais!`);
+    if (st.n >= aiLimit(me())) fail(`Você usou as ${aiLimit(me())} mensagens de hoje do plano ${PLANS[tier].name}. Amanhã tem mais!`);
     if (!chat()) fail("Devagar! Espere um instante.");
     let removed = null;
     if (st.msgs.length && st.msgs[st.msgs.length - 1].r === "a") removed = st.msgs.pop().id;
@@ -2763,14 +2816,22 @@ io.on("connection", socket => {
       // link de cobrança de cada ciclo (o ADM Supremo pode trocar no painel); sem link, o app mostra a chave Pix
       plans: Object.values(PLANS).map(p => ({ tier: p.tier, name: p.name, price: p.price, price3: p.price3, link: payLink(p, "m"), link3: payLink(p, "q"), benefits: p.benefits, rank: p.rank })),
       pixKey: db.settings.pixKey || "",
-      mine: planOf(u) ? { tier: u.plan.tier, until: u.plan.until, since: u.plan.since || 0 } : null,
-      last: !planOf(u) && u.plan && u.plan.until ? { tier: u.plan.tier, until: u.plan.until } : null,
+      mine: planOf(u) ? { tier: u.plan.tier, until: u.plan.until, since: u.plan.since || 0, ad: !!u.plan.ad } : null,
+      last: planOf(u) || !u.plan ? null : u.plan.ad ? u.plan.prev || null : u.plan.until ? { tier: u.plan.tier, until: u.plan.until } : null,
+      ads: ADS.status(u, db.settings.ads, Date.now()),
       log: (u.planLog || []).slice(-20).reverse().map(x => ({ ...x, name: (PLANS[x.tier] || {}).name || x.tier })),
       orders: Object.values(db.orders).filter(o => o.uid === uid).sort((a, b) => b.created - a.created).map(o => orderView(o, false)),
       admin: isAdmin(u)
     };
   });
 
+  const adLimit = mk(10, 60000);
+  on("ads:link", () => {
+    const st = ADS.status(me(), db.settings.ads, Date.now());
+    if (st.why) fail(AD_WHY[st.why]);
+    if (!adLimit()) fail("Calma! Espere um minuto para pedir outro link.");
+    return { url: adLink(uid), hours: st.hours, left: st.left };
+  });
   on("order:create", ({ tier, receipt, note, cycle }) => {
     const p = PLANS[tier];
     if (!p) fail("Plano inválido.");
@@ -2856,7 +2917,7 @@ io.on("connection", socket => {
     const list = Object.values(db.users).filter(u => !s || u.username.toLowerCase().includes(s) || (u.email || "").includes(s) || (s === "premium" && planOf(u)));
     return {
       users: list.sort((a, b) => rankOf(b) - rankOf(a) || a.username.localeCompare(b.username)).slice(0, 100)
-        .map(u => ({ id: u.id, username: u.username, color: u.color, avatar: pubUser(u).avatar, email: u.email || "", emailVerified: !!u.emailVerified, plan: planOf(u), until: planOf(u) ? u.plan.until : 0, created: u.created, admin: isAdmin(u), banned: u.banned ? { at: u.banned.at, reason: u.banned.reason || "" } : null }))
+        .map(u => ({ id: u.id, username: u.username, color: u.color, avatar: pubUser(u).avatar, email: u.email || "", emailVerified: !!u.emailVerified, plan: planOf(u), until: planOf(u) ? u.plan.until : 0, planAd: !!(planOf(u) && u.plan.ad), created: u.created, admin: isAdmin(u), banned: u.banned ? { at: u.banned.at, reason: u.banned.reason || "" } : null }))
     };
   });
   on("admin:grant", ({ userId, tier, days }) => {
@@ -3015,7 +3076,7 @@ io.on("connection", socket => {
     requireAdmin();
     const now = Date.now(), day = 86400e3, users = Object.values(db.users), servers = Object.values(db.servers);
     const subs = { plus: 0, pro: 0, max: 0 };
-    for (const u of users) { const t = planOf(u); if (t) subs[t]++; }
+    for (const u of users) { const t = planOf(u); if (t && !u.plan.ad) subs[t]++; }   // só quem pagou ou ganhou da equipe
     const orders = Object.values(db.orders);
     const paid = orders.filter(o => o.status === "approved");
     const monthStart = new Date(); monthStart.setDate(1); monthStart.setHours(0, 0, 0, 0);
@@ -3150,7 +3211,7 @@ io.on("connection", socket => {
   });
   const settingsView = () => ({ ...db.settings, links: { ...db.settings.links }, defaults: Object.fromEntries(Object.values(PLANS).flatMap(p => [[p.tier + "_m", p.link], [p.tier + "_q", ""]])), downloads: DOWNLOADS });
   on("admin:settings", () => { requireSupreme(); return { settings: settingsView() }; });
-  on("admin:settings:save", ({ maintenance, regOpen, pixKey, links, minApp }) => {
+  on("admin:settings:save", ({ maintenance, regOpen, pixKey, links, minApp, ads }) => {
     requireSupreme();
     const st = db.settings, changed = [];
     if (maintenance !== undefined) { st.maintenance = str(maintenance, 300); changed.push("manutenção " + (st.maintenance ? "ligada" : "desligada")); }
@@ -3165,6 +3226,12 @@ io.on("connection", socket => {
         if (v) st.links[k] = v; else delete st.links[k];
       }
       changed.push("links de pagamento");
+    }
+    if (ads && typeof ads === "object") {
+      const c = ADS.clean(ads, st.ads);
+      if (c.error) fail(c.error);
+      st.ads = { ...c.cfg, days: st.ads.days };
+      changed.push("VIP por anúncio " + (st.ads.on ? "ligado" : "desligado"));
     }
     if (minApp !== undefined) {
       const ok = v => !v || /^\d{1,3}(\.\d{1,4}){0,2}$/.test(v);
@@ -3708,6 +3775,7 @@ loadDb().then(async () => {
   } catch (e) { console.error("Migração MOD:", e); }
   // depois da transferência, regrava algumas vezes: a instância antiga (vazia) pode gravar por cima ao ser desligada
   if (migratedAt) for (const t of [20e3, 60e3, 120e3, 300e3]) setTimeout(save, t).unref();
+  setInterval(adSweep, 60e3).unref();
   setTimeout(vipSweep, 30e3); setInterval(vipSweep, 3600e3).unref();
   setTimeout(() => cleanOrphanFiles().catch(e => console.error("Limpeza:", e.message)), Number(process.env.GC_FIRST_MS) || 120e3);
   setInterval(() => cleanOrphanFiles().catch(e => console.error("Limpeza:", e.message)), 86400e3).unref();

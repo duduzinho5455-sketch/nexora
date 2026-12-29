@@ -1433,6 +1433,9 @@ html.reduce-motion .gp-spin { border-top-color: var(--accent); border-right-colo
 /* Auryx VIP — assinatura e planos */
 .sub-card { position: relative; margin: 0 0 22px; padding: 18px 20px; border-radius: 18px; background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 20%, var(--bg-3)), var(--bg-3)); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); animation: tileIn .4s var(--spring); }
 .sub-card.sub-pro { --accent: #7c5cff; } .sub-card.sub-max { --accent: #f59e0b; } .sub-card.sub-plus { --accent: #22d3ee; }
+.sub-card > p { margin: 10px 0 0; color: var(--text-2); }
+.ad-box { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; margin: 0 0 22px; padding: 16px 20px; border-radius: 14px; background: var(--bg-3); }
+.ad-box > div { flex: 1 1 260px; } .ad-box b { font-size: 16px; } .ad-box p { margin: 4px 0 0; color: var(--text-2); }
 .sub-card.sub-none { background: var(--bg-3); border-color: var(--line-2); }
 .sub-card.sub-none p { margin: 10px 0 0; color: var(--text-2); }
 .sub-top { display: flex; align-items: center; gap: 14px; }
@@ -1686,7 +1689,7 @@ html.aurys .rail-item.home .srv-icon { box-shadow: 0 0 0 2px color-mix(in srgb, 
 .spark-meta { color: var(--muted); font-size: 12px; }
 .sys-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 14px; }
 .sys-card { padding: 18px; border-radius: 14px; background: var(--bg-1); border: 1px solid var(--line); min-width: 0; }
-.sys-card h3 { margin: 0 0 10px; font-size: 16px; }
+.sys-card h3 { margin: 0 0 10px; font-size: 16px; } .sys-card h3 .ic { vertical-align: -3px; }
 .sys-card .hint { color: var(--muted); font-size: 13px; }
 .sys-card details { margin: 0 0 14px; }
 .sys-card summary { cursor: pointer; color: var(--text-2); font-weight: 600; margin-bottom: 10px; }

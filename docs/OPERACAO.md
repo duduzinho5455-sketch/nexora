@@ -193,6 +193,23 @@ npm test -- aury                  # só os que têm "aury" no nome
 
 ---
 
+## VIP por anúncio
+
+A pessoa assiste a um anúncio com recompensa do Google AdSense e ganha horas de VIP. Vem **desligado**. Tudo se configura no app: Painel ADM › Sistema › VIP por anúncio.
+
+1. Abra a conta em `adsense.google.com` (é o AdSense que paga a você; o Google Ads é para quem anuncia). Quem cria a conta e informa CPF, endereço e banco é o dono, direto no Google.
+2. No AdSense, adicione o site `auryxnexos.com.br`.
+3. No painel, salve o **ID de editor** (`pub-` e 16 números). O `/ads.txt` passa a existir na hora: use ele para confirmar o site no AdSense.
+4. Espere a aprovação do site.
+5. Em Anúncios › Por bloco de anúncios › Anúncios com recompensa, crie o bloco. O número em `google_ad_slot` é o **ID do bloco**.
+6. No painel, preencha o ID do bloco, deixe o modo de teste ligado, ligue e veja um anúncio. Depois desligue o modo de teste.
+
+- Regras em `lib/anuncios.js`: 1 hora por anúncio, 5 por dia e 24 horas acumuladas no máximo (o painel muda os dois primeiros). A Aury responde até 15 mensagens por dia nesse VIP.
+- O anúncio abre em `/vip-gratis`, no navegador, também para quem usa os apps de Windows e Android.
+- O AdSense não avisa o servidor quando alguém assiste. O código de uso único, o tempo mínimo e o limite diário reduzem abuso, mas não provam a exibição.
+- Nunca clique nos próprios anúncios nem peça cliques: o Google suspende a conta. Regras de recompensa: https://support.google.com/adsense/answer/9121589
+- A página `/privacidade` é exigida pelo Google. Releia sempre que mudar um serviço externo.
+
 ## Música da call
 
 - A fila mora no servidor (`lib/musica.js`). O app só envia pedidos (`music:add`, `music:op`) e recebe o estado pronto, com número de versão. Pedidos simultâneos são aplicados um a um, na ordem de chegada.
