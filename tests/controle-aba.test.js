@@ -75,7 +75,7 @@ ok(lista2 && lista2.ctrlPads.length === 2, "lista com os 2 controles enviada");
 // ---------- lado de quem transmite (dono) ----------
 console.log("3) Quem transmite recebe: cada controle vira um controle virtual (vaga própria)");
 const friendPeer = { sock: "sockAmigo", userId: "u2" };
-T.V.granted.set("sockAmigo", { uid: "u2", mode: "coop", pad: true, pads: new Map(), info: [], off: new Set(), act: new Map(), last: 0 });
+T.V.granted.set("sockAmigo", { uid: "u2", mode: "coop", keys: new Set(), pad: true, pads: new Map(), info: [], off: new Set(), act: new Map(), last: 0 });
 const g = T.V.granted.get("sockAmigo");
 T.onCtrlPads(friendPeer, lista2.ctrlPads);
 ok(g.info.length === 2 && g.info[1].name === "DualSense Wireless Controller", "dono sabe os nomes dos 2 controles");

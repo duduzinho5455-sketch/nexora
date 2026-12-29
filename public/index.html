@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#0b0c14">
+<meta name="theme-color" content="#100d1f">
 <meta name="color-scheme" content="dark light">
 <meta name="description" content="Auryx Nexos — sua comunidade, sua conexão.">
 <title>Auryx Nexos</title>
@@ -13,6 +13,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Auryx Nexos">
+<link rel="preload" href="/fontes/figtree.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -20,7 +21,15 @@
 <div id="boot" class="boot"><div class="boot-logo"></div><div class="boot-bar"><i></i></div></div>
 
 <section id="auth" class="auth hidden" aria-label="Entrar na Auryx Nexos">
-  <div class="auth-bg" aria-hidden="true"><i></i><i></i><i></i><div class="auth-grid"></div></div>
+  <aside class="auth-show">
+    <a class="auth-logo" href="/site"><span class="logo" data-logo></span>Auryx Nexos</a>
+    <div class="auth-voz" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    <h2>Voz, tela e jogos com a sua galera</h2>
+    <p>Servidores, calls e jogos no mesmo lugar. Grátis no PC, no celular e no navegador.</p>
+    <div class="auth-games"><span>Jogue agora, sem conta</span>
+      <div><a href="/jogos/jogar.html?j=cobra"><img src="/jogos/capas/cobra.svg" alt="">Cobra Neon</a><a href="/jogos/jogar.html?j=quatro"><img src="/jogos/capas/quatro.svg" alt="">Quatro em Linha</a><a href="/jogos/jogar.html?j=palavra"><img src="/jogos/capas/palavra.svg" alt="">Palavra Secreta</a></div>
+    </div>
+  </aside>
   <div class="auth-card">
     <div class="brand"><span class="logo" data-logo></span><h1>Auryx Nexos</h1></div>
     <p class="auth-sub" id="authSub">Que bom te ver de novo!</p>
@@ -40,7 +49,7 @@
       <button class="btn primary big" id="authSubmit"><span>Entrar</span></button>
       <div class="auth-links"><a data-auth="forgot" role="button" tabindex="0">Esqueci a senha</a><a data-auth="resend" role="button" tabindex="0">Reenviar código</a><a data-auth="back" role="button" tabindex="0">Voltar para o login</a></div>
     </form>
-    <a class="auth-site" href="/site">Conheça a Auryx · Baixar o app</a>
+    <a class="auth-site" href="/site">Conheça a Auryx e baixe o app</a>
     <p class="auth-note hidden" id="authInvite">Você recebeu um convite — entre ou crie sua conta para aceitar.</p>
   </div>
 </section>
@@ -103,6 +112,14 @@
     <section id="adminView" class="view home-view hidden"></section>
     <section id="gamesView" class="view home-view hidden"></section>
     <section id="aiView" class="view ai-view hidden"></section>
+
+    <nav class="tabbar" aria-label="Atalhos">
+      <button type="button" data-act="home" data-tab-view="home"><span data-icon="compass"></span>Início</button>
+      <button type="button" data-act="drawer"><span data-icon="message"></span>Conversas</button>
+      <button type="button" data-act="games" data-tab-view="games"><span data-icon="gamepad"></span>Jogos</button>
+      <button type="button" data-act="friends" data-tab-view="friends"><span data-icon="users"></span>Amigos</button>
+      <button type="button" data-act="settings"><span data-icon="settings"></span>Ajustes</button>
+    </nav>
   </main>
 
   <aside class="members" id="members" aria-label="Membros"></aside>

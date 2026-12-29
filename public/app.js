@@ -232,6 +232,19 @@ function avatar(u, size = 40, status = false, attrs = "") {
   const t = u.theme || [u.color || "#7c5cff", "#22d3ee"];
   return `<span class="av${ring}" style="--c:${esc(u.color || "#555")};--s:${size}px${ring ? `;--n1:${esc(t[0])};--n2:${esc(t[1])}` : ""}" ${attrs}>${inner}${status ? `<i class="st st-${esc(u.status || "offline")}"></i>` : ""}</span>`;
 }
+/* Redesenha um pedaço da tela reaproveitando as imagens que já estavam nele: criar outra <img> com o mesmo
+   endereço faz o GIF do avatar voltar ao começo. A cada redesenho, a imagem antiga ocupa o lugar da nova. */
+const LIVE_IMG = ".av-im > img, .tile-bn > img";
+function keepImages(root, draw) {
+  const old = new Map();
+  for (const n of root.querySelectorAll(LIVE_IMG)) { const k = n.getAttribute("src"); old.has(k) ? old.get(k).push(n) : old.set(k, [n]); }
+  draw();
+  if (!old.size) return;
+  for (const n of root.querySelectorAll(LIVE_IMG)) {
+    const o = (old.get(n.getAttribute("src")) || []).shift();
+    if (o && o !== n) { o.style.cssText = n.style.cssText; n.replaceWith(o); }
+  }
+}
 /* Perfil Turbo: nome com efeito, status personalizado e insígnias */
 function nameHTML(u) {
   const t = u.theme || [u.color || "#7c5cff", "#22d3ee"];
@@ -430,7 +443,8 @@ function vcUser(v) {
   const flags = (v.screen ? '<b class="live-tag">AO VIVO</b>' : "") + (v.cam ? ic("camera", "xs") : "") + (v.deaf ? ic("headOff", "xs") : v.muted ? ic("micOff", "xs") : "");
   return `<div class="vc-user${V.speaking.has(v.userId) ? " speaking" : ""}" data-voice-user="${v.userId}" data-act="profile" data-uid="${v.userId}">${avatar(u, 24)}<span class="name">${esc(u.username)}</span><span class="flags">${flags}</span></div>`;
 }
-function renderSide() {
+function renderSide() { keepImages($("#sideBody"), drawSide); }
+function drawSide() {
   const head = $("#sideHead"), body = $("#sideBody");
   const s = srv();
   const homeLike = S.view === "home" || S.view === "friends" || ((S.view === "chat" || S.view === "stage") && isDm(S.channelId));
@@ -476,7 +490,7 @@ function renderSide() {
       body.innerHTML = `<div class="cat">Descobrir</div><div class="ch on">${ic("compass")}<span class="ch-name">Comunidades</span></div><div class="cat">Dica</div><p style="padding:0 8px;color:var(--muted);font-size:13.5px;margin:0">Torne seu servidor público em <b>Configurações do servidor</b> para ele aparecer aqui.</p>`;
       return;
     }
-    head.innerHTML = `<button class="side-search" data-act="switcher">${ic("search", "sm")}Encontrar ou começar conversa</button>`;
+    head.innerHTML = `<button class="side-search" data-act="switcher">${ic("search", "sm")}Buscar conversa</button>`;
     const pending = [...S.friends.values()].filter(v => v === "in").length;
     const dms = [...S.dms.values()].sort((a, b) => ((b.last && b.last.ts) || b.created || 0) - ((a.last && a.last.ts) || a.created || 0));
     body.innerHTML = `<div class="ch${S.view === "home" ? " on" : ""}" data-act="home" role="button" tabindex="0">${ic("compass")}<span class="ch-name">Início</span></div>
@@ -790,7 +804,8 @@ function logSection(sid) {
   };
 }
 
-function renderMembers() {
+function renderMembers() { keepImages($("#members"), drawMembers); }
+function drawMembers() {
   const el = $("#members"), app = $("#app"), gc = S.view === "chat" ? chan() : null;
   const s = gc && gc.group ? { members: gc.members, ownerId: gc.ownerId, id: gc.id } : srv();
   const show = S.view === "chat" && s;
@@ -845,6 +860,8 @@ function renderVoicePanel() {
 function renderTitle() {
   let m = 0, u = false;
   for (const s of S.servers.values()) { const r = serverUnread(s); m += r.mentions; u = u || r.unread; }
+  const talk = $('.tabbar [data-act="drawer"]');
+  if (talk) talk.classList.toggle("has", m > 0);
   document.title = (m ? `(${m}) ` : u ? "• " : "") + "Auryx Nexos";
 }
 
@@ -856,6 +873,7 @@ function setView(view) {
   if (S.view === "chat" && S.channelId) S.drafts[S.channelId] = $("#input").value;
   const changed = S.view !== view;
   S.view = view;
+  $("#app").dataset.view = view;
   for (const [k, sel] of Object.entries(VIEWS)) $(sel).classList.toggle("hidden", k !== view);
   const el = $(VIEWS[view]);
   if (changed || view === "chat") {
@@ -871,6 +889,7 @@ function goHome() {
   S.serverId = null; S.channelId = null;
   store.set("last", { view: "home" });
   renderHome(); renderAll(); updateMini();
+  if (!S.games && !LOCAL) loadGames().then(ok => { if (ok && S.view === "home") renderHome(); });
 }
 function goDiscover() {
   setView("discover");
@@ -1240,7 +1259,7 @@ async function renderAdmin(soft) {
   } else if (tab === "games") {
     if (!(await loadGames(true))) { body.innerHTML = `<p>Não deu para carregar os jogos.</p>`; return; }
     body.innerHTML = `<div class="adm-games-head"><p>Os jogos aparecem para todo mundo na aba <b>Jogos</b>. Só endereços <b>https://</b> são aceitos.</p><button class="btn primary" data-act="admin-game-edit">${ic("plus", "sm")}Adicionar jogo</button></div>` +
-      (S.games.length ? S.games.map(g => `<div class="adm-user adm-game"><div class="ag-thumb">${gameCover(g)}</div><div class="who"><b>${esc(g.name)}</b><small>${esc(g.category || "sem categoria")} · ${esc(hostOf(g.url))}${g.embed ? "" : " · abre em nova aba"}</small></div><div>${gameTag(g)}</div><div class="ao-acts"><button class="btn sm" data-act="admin-game-edit" data-id="${g.id}">${ic("edit", "sm")}Editar</button><button class="btn sm danger" data-act="admin-game-del" data-id="${g.id}">${ic("trash", "sm")}Remover</button></div></div>`).join("")
+      (S.games.length ? S.games.map(g => `<div class="adm-user adm-game"><div class="ag-thumb">${gameCover(g)}</div><div class="who"><b>${esc(g.name)}</b><small>${esc(g.category || "sem categoria")} · ${esc(hostOf(g.url) || "jogo da Auryx")}${g.embed ? "" : " · abre em nova aba"}</small></div><div>${gameTag(g)}</div><div class="ao-acts"><button class="btn sm" data-act="admin-game-edit" data-id="${g.id}">${ic("edit", "sm")}Editar</button><button class="btn sm danger" data-act="admin-game-del" data-id="${g.id}">${ic("trash", "sm")}Remover</button></div></div>`).join("")
         : `<div class="empty">${ic("gamepad")}<p>Nenhum jogo no catálogo.</p></div>`);
   } else if (tab === "backup") {
     const r = await emit("admin:backups", {});
@@ -1248,7 +1267,7 @@ async function renderAdmin(soft) {
     const when = t => new Date(t).toLocaleString("pt-BR");
     const mail = r.mail ? (r.mail.ok ? `<span class="ost st-ok">enviado</span> em ${when(r.mail.at)}` : `<span class="ost st-bad">não enviado</span> — ${esc(r.mail.error || "")}`) : "ainda não enviado";
     const drv = r.drive && r.drive.on ? (r.drive.last ? (r.drive.last.ok ? `<span class="ost st-ok">enviado</span> em ${when(r.drive.last.at)} (guarda as ${r.drive.keep} últimas; as antigas vão para a lixeira do Drive)` : `<span class="ost st-bad">falhou</span> — ${esc(r.drive.last.error || "")}`) : "ligado, aguardando o próximo backup") : "não configurado (veja GDRIVE_* no Render)";
-    const encTxt = r.enc ? `<span class="ost st-ok">criptografado</span> (guarde a senha BACKUP_KEY fora do Render: sem ela o backup não abre)` : `<span class="ost st-bad">sem criptografia</span> — defina BACKUP_KEY no Render`;
+    const encTxt = r.enc ? `<span class="ost st-ok">criptografado</span> (guarde a senha BACKUP_KEY fora do Render: sem ela o backup não abre)` : `<span class="ost st-bad">sem criptografia</span> — defina BACKUP_KEY no Render${r.blocked ? ". <b>Enquanto ela faltar, o envio por e-mail e Google Drive fica bloqueado</b>" : ""}`;
     const errTxt = r.lastError ? `<small style="display:block;margin-top:6px;color:var(--red)">Último erro (${when(r.lastError.at)}): ${esc(r.lastError.error)}</small>` : "";
     const why = b => (b.reason === "manual" ? "Feito na mão" : /^antes/.test(b.reason) ? "Antes de uma atualização (fica 30 dias)" : "Automático");
     body.innerHTML = `<div class="adm-games-head"><p>Uma cópia completa (contas, servidores, pedidos e <b>todas</b> as mensagens) é feita <b>todo dia</b> automaticamente e conferida depois de gravada. Ficam guardadas as <b>${r.keep} últimas</b>. Baixe e guarde no seu PC de vez em quando — se o banco sumir, é com ela que tudo volta (script <span class="kbd">scripts/restaurar-backup.js</span>). <small style="display:block;margin-top:6px;color:var(--muted)">Proteção: ${encTxt}.<br>Google Drive: ${drv}.<br>Cópia por e-mail para o dono: ${mail}. Imagens e vídeos enviados não entram no backup.</small>${errTxt}</p><button class="btn primary" data-act="admin-backup-now" ${r.running ? "disabled" : ""}>${ic("download", "sm")}Fazer backup agora</button></div>` +
@@ -1659,29 +1678,45 @@ function gameCover(g) {
   for (const ch of g.name) h = (h * 31 + ch.charCodeAt(0)) % 360;
   return `<div class="gc-art" style="--h:${g.id === "bunker9" ? 4 : h}"><span>${ic("gamepad")}</span><b>${esc(g.name)}</b></div>`;
 }
+/* Recordes dos jogos próprios: o jogo roda isolado e pede para o app guardar. Só vale mensagem do jogo aberto. */
+const bestOf = id => { const v = store.get("best:" + id, null); return Number.isFinite(v) ? v : null; };
+window.addEventListener("message", e => {
+  const d = e.data, fr = GP.el && GP.el.querySelector("iframe");
+  if (!fr || e.source !== fr.contentWindow || !d || d.ax !== "jogo" || !GP.game.url.startsWith("/jogos/")) return;
+  if (d.op === "gravar" && Number.isFinite(d.v)) store.set("best:" + GP.game.id, d.v);
+  if (d.op === "ler") e.source.postMessage({ ax: "jogo", recorde: bestOf(GP.game.id) }, "*");
+});
+const PLAYERS = { on: "Online com amigos", 2: "1 ou 2 jogadores", 1: "1 jogador" };
 function gameCard(g) {
-  const can = g.status === "on";
+  const can = g.status === "on", best = bestOf(g.id), ext = !g.url.startsWith("/jogos/");
   return `<article class="game-card${can ? "" : " off"}">
-    <div class="gc-cover"${can ? ` data-act="game-play" data-id="${g.id}" role="button" tabindex="0" aria-label="Jogar ${esc(g.name)}"` : ""}>${gameCover(g)}${can ? `<span class="gc-play">${ic("play")}</span>` : `<span class="gc-flag">${gameTag(g)}</span>`}</div>
-    <div class="gc-body"><div class="gc-top"><h3>${esc(g.name)}</h3>${g.category ? `<span class="gc-cat">${esc(g.category)}</span>` : ""}</div>
-      <p>${esc(g.desc || "")}</p>
-      <div class="gc-acts">${can ? `<button class="btn primary" data-act="game-play" data-id="${g.id}">${ic("play", "sm")}${GP.game && GP.game.id === g.id ? "Voltar ao jogo" : "Jogar"}</button><button class="icon-btn" data-act="game-tab" data-id="${g.id}" data-tip="Abrir em nova aba">${ic("external")}</button>` : `<button class="btn" disabled>${(GSTATUS[g.status] || GSTATUS.off)[0]}</button>`}</div>
-    </div></article>`;
+    <div class="gc-cover"${can ? ` data-act="game-play" data-id="${g.id}" role="button" tabindex="0" aria-label="Jogar ${esc(g.name)}"` : ""}>${gameCover(g)}${can ? `<span class="gc-play">${ic("play")}</span>` : `<span class="gc-flag">${gameTag(g)}</span>`}${best != null ? `<span class="gc-best">Recorde ${best}</span>` : ""}</div>
+    <div class="gc-body"><div class="gc-top"><h3>${esc(g.name)}</h3>${can && ext ? `<button class="icon-btn" data-act="game-tab" data-id="${g.id}" data-tip="Abrir em nova aba">${ic("external", "sm")}</button>` : ""}</div>
+      <small>${esc([PLAYERS[g.players], g.category].filter(Boolean).join(", "))}</small><p>${esc(g.desc || "")}</p></div></article>`;
 }
+const gameTile = g => `<button class="game-tile" type="button" data-act="game-play" data-id="${g.id}">${gameCover(g)}<b>${esc(g.name)}</b></button>`;
+// Sem busca nem categoria: prateleiras. Com filtro: uma grade só.
 function gamesGrid() {
-  const q = (S.gameQ || "").trim().toLowerCase(), cat = S.gameCat || "";
-  const list = (S.games || []).filter(g => (!cat || g.category === cat) && (!q || `${g.name} ${g.desc} ${g.category}`.toLowerCase().includes(q)));
-  return list.length ? `<div class="game-grid">${list.map(gameCard).join("")}</div>`
-    : `<div class="empty">${ic("gamepad")}<p>${(S.games || []).length ? "Nenhum jogo encontrado com esse filtro." : "Nenhum jogo no catálogo ainda."}</p></div>`;
+  const q = (S.gameQ || "").trim().toLowerCase(), cat = S.gameCat || "", all = S.games || [];
+  const grid = l => `<div class="game-grid">${l.map(gameCard).join("")}</div>`;
+  if (q || cat) {
+    const list = all.filter(g => (!cat || g.category === cat) && (!q || `${g.name} ${g.desc} ${g.category}`.toLowerCase().includes(q)));
+    return list.length ? grid(list) : `<div class="empty">${ic("gamepad")}<p>Nenhum jogo encontrado. Tente outro nome ou veja todos.</p><button class="btn" data-act="games-cat" data-cat="">Ver todos os jogos</button></div>`;
+  }
+  if (!all.length) return `<div class="empty">${ic("gamepad")}<p>Nenhum jogo no catálogo ainda.</p></div>`;
+  const on = all.filter(g => g.status === "on"), recent = store.get("lastGames", []).map(gameById).filter(g => g && g.status === "on");
+  const duo = on.filter(g => g.players === "on" || g.players === "2"), solo = all.filter(g => !duo.includes(g));
+  return (recent.length ? `<div class="section-title">Jogados por último</div><div class="tile-row">${recent.map(gameTile).join("")}</div>` : "")
+    + (duo.length ? `<div class="section-title">Para jogar com alguém</div>${grid(duo)}` : "") + (solo.length ? `<div class="section-title">${duo.length ? "Para jogar sozinho" : "Todos os jogos"}</div>${grid(solo)}` : "");
 }
 function renderGamesView() {
   const root = $("#gamesView");
   if (!root || !S.games) return;
-  const cat = S.gameCat || "";
+  const cat = S.gameCat || "", inCall = !!V.channelId, n = S.games.filter(g => g.status === "on").length;
   root.innerHTML = `<div class="page games">
-    <div class="hero games-hero"><h1>${ic("gamepad", "lg")} Jogos</h1><p>Jogue direto na Auryx Nexos — sozinho ou com a galera da call.</p></div>
-    <div class="games-bar"><label class="games-search">${ic("search", "sm")}<input data-gq type="search" placeholder="Buscar jogo" value="${esc(S.gameQ || "")}" maxlength="40" aria-label="Buscar jogo"></label>
-      <div class="chips">${["", ...gameCats()].map(c => `<button class="chip${cat === c ? " on" : ""}" data-act="games-cat" data-cat="${esc(c)}">${esc(c || "Todos")}</button>`).join("")}</div></div>
+    <header class="page-head"><div><h1>Jogos</h1><p>${n} ${n === 1 ? "jogo que abre" : "jogos que abrem"} na hora, sem instalar.${inCall ? " A call continua enquanto você joga." : ""}</p></div>
+      <label class="games-search">${ic("search", "sm")}<input data-gq type="search" placeholder="Buscar jogo" value="${esc(S.gameQ || "")}" maxlength="40" aria-label="Buscar jogo"></label></header>
+    <div class="chips games-chips">${["", ...gameCats()].map(c => `<button class="chip${cat === c ? " on" : ""}" data-act="games-cat" data-cat="${esc(c)}">${esc(c || "Todos")}</button>`).join("")}</div>
     <div data-ggrid>${gamesGrid()}</div>
   </div>`;
   const inp = root.querySelector("[data-gq]");
@@ -1699,6 +1734,7 @@ function playGame(id) {
   if (GP.game && GP.game.id === id) { showGame(); return; }
   closeGame(true);
   GP.game = g; GP.loaded = false;
+  store.set("lastGames", [id, ...store.get("lastGames", []).filter(x => x !== id)].slice(0, 6));
   const el = document.createElement("div");
   el.className = "game-player";
   el.setAttribute("role", "dialog");
@@ -1708,14 +1744,17 @@ function playGame(id) {
     <div class="gp-stage"><div class="gp-wait"><span class="gp-spin"></span><p>Abrindo ${esc(g.name)}…</p><small data-gp-hint></small><button class="btn sm hidden" data-act="game-tab" data-id="${g.id}" data-gp-alt>${ic("external", "sm")}Abrir em nova aba</button></div></div>`;
   const fr = document.createElement("iframe");
   fr.title = g.name;
+  const own = g.url.startsWith("/jogos/");
   fr.allow = "fullscreen; gamepad; autoplay; clipboard-write; screen-wake-lock";
   fr.allowFullscreen = true;
   fr.referrerPolicy = "no-referrer";
-  fr.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-pointer-lock allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads");
+  // Jogo próprio roda no mesmo endereço do app: sem "allow-same-origin" ele fica isolado e não alcança a conta de ninguém
+  fr.setAttribute("sandbox", own ? "allow-scripts allow-pointer-lock" : "allow-scripts allow-same-origin allow-forms allow-pointer-lock allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads");
   fr.addEventListener("load", () => {
     GP.loaded = true; clearTimeout(GP.t);
     el.classList.add("ready");
     const st = el.querySelector("[data-gp-st]"); if (st) st.textContent = "";
+    if (!el.classList.contains("min")) fr.focus();       // teclado já vai para o jogo
   });
   fr.src = g.url;
   el.querySelector(".gp-stage").append(fr);
@@ -1781,7 +1820,7 @@ function adminGameEdit(id) {
   modal({
     title: g ? "Editar jogo" : "Adicionar jogo", sub: g ? esc(g.name) : "Ele aparece para todo mundo na aba Jogos",
     body: `<label class="field"><span>Nome</span><input data-f="name" maxlength="60" value="${esc(v.name)}" placeholder="Ex.: Bunker 9"></label>
-      <label class="field"><span>Endereço do jogo (https://)</span><input data-f="url" maxlength="400" value="${esc(v.url)}" inputmode="url" placeholder="https://meujogo.onrender.com"></label>
+      <label class="field"><span>Endereço do jogo (https:// ou um jogo da Auryx)</span><input data-f="url" maxlength="400" value="${esc(v.url)}" inputmode="url" placeholder="https://meujogo.onrender.com"></label>
       <div class="form-2"><label class="field"><span>Categoria</span><input data-f="category" maxlength="30" value="${esc(v.category)}" placeholder="Ex.: Ação, Corrida" list="gameCatList"><datalist id="gameCatList">${gameCats().map(c => `<option value="${esc(c)}">`).join("")}</datalist></label>
       <label class="field"><span>Ordem</span><input data-f="order" type="number" min="0" max="999" value="${+v.order || 0}"></label></div>
       <label class="field"><span>Descrição</span><textarea data-f="desc" maxlength="300" placeholder="Uma ou duas frases sobre o jogo">${esc(v.desc)}</textarea></label>
@@ -2412,25 +2451,26 @@ function renderHome() {
     if (!c || !s) return "";
     return `<div class="row" data-act="open-ch" data-id="${cid}" role="button" tabindex="0">${serverIcon(s)}<div style="min-width:0"><b>${esc(c.name)}</b><small style="display:block;color:var(--muted)">${esc(s.name)}${list.some(v => v.screen) ? ' · <b class="live-tag">AO VIVO</b>' : ""}</small></div><div class="faces">${list.slice(0, 5).map(v => avatar(user(v.userId), 30)).join("")}</div></div>`;
   }).join("");
-  $("#homeView").innerHTML = `<div class="page">
-    <div class="hero"><h1>${greet}, ${esc(S.me.username)}! 👋</h1><p>Crie seu espaço, chame a galera e converse por texto, voz e tela — rápido, leve e bonito.</p></div>
-    <div class="section-title">Ações rápidas</div>
-    <div class="quick">
-      <button class="qcard" data-act="create-server" style="--k:var(--accent)"><span class="qi">${ic("plus")}</span><span><b>Criar servidor</b><small>Seu espaço, suas regras</small></span></button>
-      <button class="qcard" data-act="join-server" style="--k:#23d18b"><span class="qi">${ic("link")}</span><span><b>Entrar com convite</b><small>Cole um link ou código</small></span></button>
-      <button class="qcard" data-act="discover" style="--k:#0ea5c6"><span class="qi">${ic("compass")}</span><span><b>Explorar</b><small>Comunidades públicas</small></span></button>
-      ${DESKTOP || isStandalone() ? "" : `<button class="qcard" data-act="get-app" style="--k:#f472b6"><span class="qi">${ic("arrowDown")}</span><span><b>Baixar o app</b><small>Windows, Android e iPhone</small></span></button>`}
-    </div>
-    ${live ? `<div class="section-title">${ic("volume", "sm")} Acontecendo agora</div><div class="vc-live">${live}</div>` : ""}
-    <div class="section-title">Seus servidores — ${servers.length}</div>
-    ${servers.length ? `<div class="cards">${servers.map(s => cardHTML(s)).join("")}</div>` : `<div class="empty">${ic("users")}<p>Você ainda não está em nenhum servidor.<br>Crie um ou entre com um convite!</p></div>`}
+  const pals = [...S.friends].filter(([, st]) => st === "friend").map(([id]) => user(id)).filter(u => u.status && u.status !== "offline");
+  const games = (S.games || []).filter(g => g.status === "on").slice(0, 8);
+  const calls = [...byChan.keys()].filter(cid => chan(cid) && serverOf(cid)).length;
+  const now = [pals.length && `${pals.length} ${pals.length === 1 ? "amigo online" : "amigos online"}`, calls && `${calls} ${calls === 1 ? "call aberta" : "calls abertas"}`].filter(Boolean).join(" e ");
+  $("#homeView").innerHTML = `<div class="page home">
+    <header class="hero home-hero"><div><h1>${greet}, ${esc(S.me.username)}!</h1><p>${now ? `Agora: ${now}.` : "Tudo quieto por aqui. Chame alguém para uma call ou jogue enquanto espera."}</p></div>
+      <div class="hero-acts"><button class="btn light" data-act="create-server">${ic("plus", "sm")}Criar servidor</button><button class="btn line" data-act="join-server">${ic("link", "sm")}Entrar com convite</button></div></header>
+    ${live ? `<div class="section-title">Acontecendo agora</div><div class="vc-live">${live}</div>` : ""}
+    ${pals.length ? `<div class="section-title">Amigos online</div><div class="pal-row">${pals.slice(0, 12).map(u => `<button type="button" class="pal" data-act="dm-user" data-uid="${u.id}" aria-label="Conversar com ${esc(u.username)}">${avatar(u, 52, true)}<span>${esc(u.username)}</span></button>`).join("")}</div>` : ""}
+    ${games.length ? `<div class="section-title">Jogue agora<button class="link-btn" data-act="games">Ver todos</button></div><div class="tile-row">${games.map(gameTile).join("")}</div>` : ""}
+    <div class="section-title">Seus servidores<button class="link-btn" data-act="discover">Explorar comunidades</button></div>
+    ${servers.length ? `<div class="cards">${servers.map(s => cardHTML(s)).join("")}</div>` : `<div class="empty">${ic("users")}<p>Você ainda não está em nenhum servidor.<br>Crie um ou entre com um convite.</p></div>`}
+    ${DESKTOP || isStandalone() ? "" : `<button class="app-strip" data-act="get-app">${ic("arrowDown")}<span><b>Baixe o app</b><small>Windows, Android e iPhone, com avisos de chamada</small></span></button>`}
   </div>`;
 }
 let discoverQ = "";
 async function loadDiscover() {
   const root = $("#discoverView");
   if (!root.querySelector(".page")) {
-    root.innerHTML = `<div class="page"><div class="hero"><h1>Encontre sua comunidade</h1><p>De games a estudos — sempre tem alguém online para conversar.</p><label class="search">${ic("search")}<input id="discQ" placeholder="Buscar comunidades" autocomplete="off"></label></div><div class="section-title">Comunidades em destaque</div><div class="cards" id="discGrid"></div></div>`;
+    root.innerHTML = `<div class="page"><div class="hero"><h1>Encontre sua comunidade</h1><p>Servidores públicos para entrar e conversar.</p><label class="search">${ic("search")}<input id="discQ" placeholder="Buscar comunidades" autocomplete="off"></label></div><div class="section-title">Comunidades públicas</div><div class="cards" id="discGrid"></div></div>`;
     $("#discQ").addEventListener("input", debounce(e => { discoverQ = e.target.value; loadDiscover(); }, 300));
   }
   const grid = $("#discGrid");
@@ -2944,7 +2984,7 @@ function connect() {
       p.sock = ns;
       p.polite = S.socket.id < ns;
       V.peers.set(ns, p);
-      if (["failed", "disconnected"].includes(p.pc.connectionState)) { try { p.pc.restartIce(); } catch {} }
+      resync(p);
     }
     const st = S.voice.get(userId);
     if (st && st.sock === old) st.sock = ns;
@@ -2974,7 +3014,7 @@ function connect() {
 // Volta depois de uma queda: retoma a mesma chamada (o servidor guardou o lugar por 60 s)
 async function resumeVoice(cid) {
   const r = await emit("voice:resume", { oldSock: V.mySock, channelId: cid });
-  if (r.error) { teardownVoice(true); if (chan(cid)) joinVoice(cid); return; }
+  if (r.error) { await rejoinVoice(cid); return; }
   V.mySock = S.socket.id;
   if (r.now) S.clockOff = r.now - Date.now();
   for (const p of V.peers.values()) p.polite = S.socket.id < p.sock;
@@ -2983,11 +3023,32 @@ async function resumeVoice(cid) {
     const p = V.peers.get(pv.sock);
     if (p && ["failed", "closed"].includes(p.pc.connectionState)) closePeer(p);
     if (!p || p.pc.connectionState === "closed" || p.pc.connectionState === "failed") createPeer(pv.sock, pv.userId, true);
-    else if (p.pc.connectionState === "disconnected") { try { p.pc.restartIce(); } catch {} }
+    else resync(p);
   }
   if (r.act) { V.act = r.act.type ? r.act : null; if (!V.act) destroyAct(); }
   callBackground(true);
   renderAll();
+}
+// O servidor perdeu o lugar na sala (reiniciou ou a queda passou de 60 s): entra de novo na mesma call sem desligar
+// microfone, câmera nem tela, e volta a assistir quem já estava sendo assistido.
+async function rejoinVoice(cid) {
+  if (!chan(cid) || V.joining) { teardownVoice(); return; }
+  V.joining = true;
+  try {
+    for (const p of [...V.peers.values()]) closePeer(p);
+    const r = await emit("voice:join", { channelId: cid, muted: S.muted || S.deaf || !V.mic, deaf: S.deaf });
+    if (V.channelId !== cid) { if (!r.error) emit("voice:leave", {}); return; }      // desligou enquanto voltava
+    if (r.error) { teardownVoice(); toast(r.error, "error"); return; }
+    V.mySock = S.socket.id;
+    V.watchKeep = Date.now() + 90e3;          // os outros também estão voltando: espera a tela deles reaparecer
+    S.ice = r.iceServers || S.ice;
+    if (r.now) S.clockOff = r.now - Date.now();
+    destroyAct();
+    V.act = r.act && r.act.type ? r.act : null;
+    if (V.screen || V.cam) await emit("voice:update", { screen: V.screen ? V.screen.id : null, cam: V.cam ? V.cam.id : null });
+    for (const p of r.peers) createPeer(p.sock, p.userId, true);
+    callBackground(true);
+  } finally { V.joining = false; renderAll(); }
 }
 /* Atualização automática: o servidor mudou de versão enquanto o app estava aberto */
 // Versão deste app.js (o servidor troca o marcador abaixo pela versão real ao entregar o arquivo).
@@ -3000,17 +3061,48 @@ function checkVersion(ver) {
   if (ver === S.appVer) return;
   // proteção contra recarregar em loop se algo der errado com a cópia nova
   if (store.get("updTried") === ver) { showUpdateBar(); return; }
-  if (appBusy()) {
-    showUpdateBar();
-    // em chamada ou digitando: atualiza sozinho assim que a pessoa sair da chamada / parar de digitar
-    if (!S.updWait) S.updWait = setInterval(() => { if (!appBusy()) { clearInterval(S.updWait); S.updWait = 0; checkVersion(ver); } }, 15000);
-    return;
-  }
-  store.set("updTried", ver);
-  toast("Atualizando a Auryx Nexos…", "info", 3000);
-  // apaga a cópia guardada do app para a recarga já vir com a versão nova
-  const wipe = window.caches ? caches.keys().then(ks => Promise.all(ks.map(k => caches.delete(k)))).catch(() => {}) : Promise.resolve();
-  wipe.then(() => setTimeout(() => location.reload(), 800));
+  forceUpdate(ver);
+}
+/* Versão nova é obrigatória: a tela trava e o app se atualiza sozinho. Quem está numa call tem 30 s para avisar
+   os outros e volta para ela depois de recarregar; o que estava sendo digitado também volta. */
+function forceUpdate(ver) {
+  if ($("#updScreen")) return;
+  const inCall = V.channelId, wait = inCall ? 30 : appBusy() ? 8 : 2;
+  const el = document.createElement("div");
+  el.id = "updScreen"; el.className = "block-screen upd-screen";
+  el.setAttribute("role", "alertdialog"); el.setAttribute("aria-labelledby", "updTitle");
+  el.innerHTML = `<div class="block-card"><div class="block-logo">${LOGO()}</div><h1 id="updTitle">Atualização obrigatória</h1>
+    <p>Saiu uma versão nova da Auryx Nexos. ${inCall ? "Você volta para a call assim que ela abrir." : "Leva poucos segundos."}</p>
+    <button class="btn primary big" type="button">Atualizar agora</button><small data-left></small></div>`;
+  let left = wait, timer = 0;
+  const go = () => {
+    clearInterval(timer);
+    store.set("updTried", ver);
+    try {
+      if (V.channelId) sessionStorage.setItem("nx:rejoin", V.channelId);
+      const t = $("#input").value;
+      if (t && S.view === "chat" && S.channelId) sessionStorage.setItem("nx:draft", JSON.stringify([S.channelId, t]));
+    } catch {}
+    el.querySelector(".btn").classList.add("loading");
+    // apaga a cópia guardada do app para a recarga já vir com a versão nova
+    const wipe = window.caches ? caches.keys().then(ks => Promise.all(ks.map(k => caches.delete(k)))).catch(() => {}) : Promise.resolve();
+    wipe.then(() => location.reload());
+  };
+  const tick = () => { el.querySelector("[data-left]").textContent = left > 0 ? `Atualiza sozinho em ${left} s` : ""; if (left-- <= 0) go(); };
+  el.querySelector(".btn").onclick = go;
+  document.body.append(el);
+  el.querySelector(".btn").focus();
+  tick(); timer = setInterval(tick, 1000);
+}
+// Depois da atualização: volta para a call e para o texto que estava sendo digitado
+function restoreAfterUpdate() {
+  let call = null, draft = null;
+  try {
+    call = sessionStorage.getItem("nx:rejoin"); draft = JSON.parse(sessionStorage.getItem("nx:draft") || "null");
+    sessionStorage.removeItem("nx:rejoin"); sessionStorage.removeItem("nx:draft");
+  } catch {}
+  if (Array.isArray(draft) && chan(draft[0])) { S.drafts[draft[0]] = draft[1]; if (S.channelId === draft[0] && !$("#input").value) $("#input").value = draft[1]; }
+  if (call && chan(call)) { if (isDm(call)) openDMCall(call); else { openChannel(call, false); joinVoice(call); } }
 }
 /* Novidades: aparece uma vez para cada pessoa depois da atualização */
 const NEWS_ID = "2026-11-21-nexos";
@@ -3079,6 +3171,7 @@ function onReady(d) {
   renderAll();
   if (rejoin && chan(rejoin)) resumeVoice(rejoin);
   else if (rejoin) teardownVoice();
+  if (first && !LOCAL) restoreAfterUpdate();
   if (S.openFriends) { S.openFriends = false; goFriends(); }
   if (S.openUrl) { const u = S.openUrl; S.openUrl = null; setTimeout(() => openFromUrl(u), 600); }
   if (first) setupPush(false);
@@ -3168,7 +3261,17 @@ function sfx(kind) {
 /* ------------------------------------------------------------------ */
 /* Voz, câmera e tela (WebRTC)                                         */
 /* ------------------------------------------------------------------ */
-function sig(to, data) { if (S.socket) S.socket.emit("voice:signal", { to, data }); }
+// Sem conexão, não guarda na fila: um sinal velho entregue depois atrapalha mais do que ajuda (a oferta é reenviada ao voltar)
+function sig(to, data) { if (S.socket && S.socket.connected !== false) S.socket.emit("voice:signal", { to, data }); }
+/* Cada RTCPeerConnection tem um número de sessão (sid). Ele vai junto da oferta/resposta/ICE para os dois lados saberem
+   de qual ligação é aquele sinal: o de uma ligação já refeita é descartado, e uma oferta com sid novo faz este lado
+   refazer a dele também — antes, só um lado refazia e o outro tentava encaixar a ligação nova na velha (ficava mudo). */
+const pcSig = (p, data) => sig(p.sock, { ...data, sid: p.sid, rid: p.rid });
+const sendDesc = p => { if (p.pc.localDescription) pcSig(p, { desc: p.pc.localDescription, voice: p.voiceId }); };
+const sendWatch = p => {
+  const conn = navigator.connection || {};
+  sig(p.sock, { watch: true, dev: { w: Math.round(screen.width * (devicePixelRatio || 1)), h: Math.round(screen.height * (devicePixelRatio || 1)), mobile: matchMedia("(pointer: coarse)").matches || !!ANDROID, slow: /(^|-)2g|3g/.test(conn.effectiveType || "") || !!conn.saveData } });
+};
 
 // Supressão de ruído: "ai" (RNNoise + portão inteligente), "browser" (a do navegador) ou "off"
 const nsMode = () => (S.settings.nsMode || (S.settings.noise === false ? "off" : "ai"));
@@ -3213,6 +3316,7 @@ async function getMic() {
 }
 function stopMic(s) {
   if (!s) return;
+  if (s._watch) s._watch.abort();
   s.getTracks().forEach(t => t.stop());
   if (s._raw) s._raw.getTracks().forEach(t => t.stop());
   if (s._ctx) s._ctx.close().catch(() => {});
@@ -3273,6 +3377,7 @@ async function joinVoice(cid) {
       try { V.mic = await getMic(); }
       catch { V.mic = null; toast("Microfone indisponível — você entrou só para ouvir.", "warn", 4500); }
     }
+    watchMic();
     const r = await emit("voice:join", { channelId: cid, muted: S.muted || S.deaf || !V.mic, deaf: S.deaf });
     if (r.error) throw new Error(r.error);
     V.channelId = cid; V.serverId = s.id;
@@ -3290,7 +3395,7 @@ async function joinVoice(cid) {
     callBackground(true);
   } catch (e) {
     toast(e.message || "Não foi possível entrar na sala.", "error");
-    if (!V.channelId && V.mic) { stopMic(V.mic); V.mic = null; }
+    if (!V.channelId) { stopMic(V.mic); V.mic = null; unwatchMic(); }
   } finally {
     V.joining = false;
     renderAll();
@@ -3319,6 +3424,7 @@ function teardownVoice(silent, keepMic) {
   clearInterval(V.loop); V.loop = null;
   clearInterval(V.statsTimer); V.statsTimer = null;
   if (!keepMic && V.mic) { stopMic(V.mic); V.mic = null; }
+  if (!keepMic) unwatchMic();
   if (!keepMic && V.ctx && V.ctx.state === "running") V.ctx.suspend();
   V.watching.clear(); V.viewers.clear(); V.focus = null; V.ping = null;
   if (S.me && V.channelId) { const st = S.voice.get(S.me.id); if (st && st.channelId === V.channelId) S.voice.delete(S.me.id); }
@@ -3333,22 +3439,27 @@ function createPeer(sock, userId, initiator) {
   // nunca duas conexões com a mesma pessoa (era isso que fazia a voz sair dobrada depois de uma queda)
   for (const q of [...V.peers.values()]) if (q.userId === userId && q.sock !== sock) closePeer(q);
   const pc = new RTCPeerConnection({ iceServers: S.ice, bundlePolicy: "max-bundle", rtcpMuxPolicy: "require" });
-  const p = { sock, userId, pc, polite: S.socket.id < sock, makingOffer: false, ignoreOffer: false, tracksAdded: false, streams: new Map(), audios: new Map(), senders: {}, chain: Promise.resolve() };
+  const p = { sock, userId, pc, polite: S.socket.id < sock, makingOffer: false, ignoreOffer: false, tracksAdded: false, streams: new Map(), audios: new Map(), senders: {}, chain: Promise.resolve(),
+    sid: Math.random().toString(36).slice(2, 12), rid: null, voiceId: null, remoteVoice: null, up: false, fails: 0 };
   V.peers.set(sock, p);
   pc.onnegotiationneeded = async () => {
     try {
       p.makingOffer = true;
       await pc.setLocalDescription();
-      sig(sock, { desc: pc.localDescription });
+      sendDesc(p);
     } catch (e) { console.warn("[voz] oferta", e); }
     finally { p.makingOffer = false; }
   };
-  pc.onicecandidate = e => { if (e.candidate) sig(sock, { cand: e.candidate }); };
+  pc.onicecandidate = e => { if (e.candidate) pcSig(p, { cand: e.candidate }); };
   pc.ontrack = e => onTrack(p, e);
   pc.ondatachannel = e => setupDc(p, e.channel);
   if (initiator) setupDc(p, pc.createDataChannel("nx", { ordered: true }));
   pc.onconnectionstatechange = () => {
-    if (pc.connectionState === "failed") { try { pc.restartIce(); } catch {} }
+    if (pc.connectionState === "connected" && !p.up) {
+      // ligação nova (ou refeita) no ar: quem estava assistindo volta a receber a tela sozinho
+      p.up = true;
+      if (V.watching.has(userId)) sendWatch(p);
+    }
     watchPeer(p);
     schedule("vpanel", "stage");
   };
@@ -3359,7 +3470,7 @@ function addBaseTracks(p) {
   if (p.tracksAdded) return;
   p.tracksAdded = true;
   const t = V.mic && V.mic.getAudioTracks()[0];
-  if (t) { p.senders.mic = p.pc.addTrack(t, V.mic); voicePriority(p.senders.mic); }
+  if (t) { p.senders.mic = p.pc.addTrack(t, V.mic); p.voiceId = V.mic.id; voicePriority(p.senders.mic); }
   else if (!p.pc.getTransceivers().some(x => x.receiver.track.kind === "audio")) p.pc.addTransceiver("audio", { direction: "recvonly" });
   if (V.cam) addCamTo(p);
 }
@@ -3377,15 +3488,23 @@ function voicePriority(sender) {
   };
   if (!go()) setTimeout(go, 1500);
 }
+// Desmonta tudo de uma ligação: eventos, canal de dados, transceivers, áudios e medidores. Pode ser chamada mais de uma vez.
 function closePeer(p) {
   endGrant(p.sock, true);
   if (V.controlling && V.controlling.sock === p.sock) stopControlling(true);
-  try { p.pc.close(); } catch {}
-  for (const a of p.audios.values()) { a.pause(); a.srcObject = null; }
-  p.audios.clear();
+  clearTimeout(p.fixT);
+  const pc = p.pc;
+  pc.onnegotiationneeded = pc.onicecandidate = pc.ontrack = pc.ondatachannel = pc.onconnectionstatechange = null;
+  if (p.dc) { p.dc.onmessage = p.dc.onclose = null; try { p.dc.close(); } catch {} p.dc = null; }
+  // para os transceivers sem parar o microfone, a câmera e a tela: essas faixas são usadas pelas outras ligações
+  try { for (const t of pc.getTransceivers()) if (t.stop) t.stop(); } catch {}
+  try { pc.close(); } catch {}
+  for (const a of p.audios.values()) { a.pause(); a.srcObject = null; blockedAudio.delete(a); }
   const m = V.meters.get(p.userId);
-  if (m && [...p.streams.values()].includes(m.stream)) { try { m.src.disconnect(); } catch {} V.meters.delete(p.userId); setSpeaking(p.userId, false); }
-  V.peers.delete(p.sock);
+  if (m && [...p.streams.values()].includes(m.stream)) { try { m.src.disconnect(); m.an.disconnect(); } catch {} V.meters.delete(p.userId); setSpeaking(p.userId, false); }
+  for (const st of p.streams.values()) st.onremovetrack = null;
+  p.audios.clear(); p.streams.clear(); p.senders = {};
+  if (V.peers.get(p.sock) === p) V.peers.delete(p.sock);
   if (V.viewers.delete(p.sock)) rebalance();
 }
 function tuneSdp(desc) {
@@ -3403,13 +3522,23 @@ function onSignal({ from, userId, data }) {
   let p = V.peers.get(from);
   if (!p) {
     if (!data.desc || data.desc.type !== "offer") return;
+    // o outro lado ainda usa uma ligação que aqui já acabou: começa uma nova e ele acompanha
+    if (data.rid) { createPeer(from, userId, true); return; }
     p = createPeer(from, userId, false);
+  }
+  if (data.sid) {
+    if (data.rid && data.rid !== p.sid) return;                       // resposta para uma ligação que já foi desfeita
+    if (p.rid && data.sid !== p.rid) {
+      if (!data.desc || data.desc.type !== "offer") return;           // sobra da ligação antiga do outro lado
+      p = createPeer(from, userId, false);                            // o outro lado refez a dele: refaz a daqui também
+    }
+    p.rid = data.sid;
   }
   p.chain = p.chain.then(() => handleSignal(p, data)).catch(e => console.warn("[voz] sinal", e));
 }
 async function handleSignal(p, data) {
   const pc = p.pc;
-  if (pc.signalingState === "closed") return;
+  if (pc.signalingState === "closed" || V.peers.get(p.sock) !== p) return;
   if (data.watch) { V.viewers.add(p.sock); p.viewer = data.dev || null; addScreenTo(p); return; }
   if (data.unwatch) { V.viewers.delete(p.sock); removeScreenFrom(p); rebalance(); endGrant(p.sock, true); return; }
   if (data.ctrlReq) { askControl(p); return; }
@@ -3425,15 +3554,22 @@ async function handleSignal(p, data) {
     const collision = desc.type === "offer" && (p.makingOffer || pc.signalingState !== "stable");
     p.ignoreOffer = !p.polite && collision;
     if (p.ignoreOffer) return;
+    if (desc.type === "answer" && pc.signalingState !== "have-local-offer") return;   // resposta repetida (a oferta foi reenviada)
+    if (data.voice) p.remoteVoice = data.voice;
     await pc.setRemoteDescription(tuneSdp(desc));
     if (desc.type === "offer") {
       if (!p.tracksAdded) addBaseTracks(p);
       await pc.setLocalDescription();
-      sig(p.sock, { desc: pc.localDescription });
+      sendDesc(p);
     }
   } else if (data.cand) {
     try { await pc.addIceCandidate(data.cand); } catch (e) { if (!p.ignoreOffer) console.warn("[voz] ICE", e); }
   }
+}
+function isVoiceStream(p, stream) {
+  if (p.remoteVoice) return stream.id === p.remoteVoice;
+  const st = S.voice.get(p.userId);
+  return !st || st.screen !== stream.id;
 }
 function onTrack(p, e) {
   const stream = e.streams[0] || new MediaStream([e.track]);
@@ -3457,8 +3593,9 @@ function onTrack(p, e) {
     applyVolumes();
     playAudio(a);
   } else if (e.track.kind === "audio") {
-    const vs = S.voice.get(p.userId);
-    if (!vs || vs.screen !== stream.id) {
+    // Só a voz troca a voz antiga. O outro lado diz qual stream é o microfone (remoteVoice); sem isso (app antigo),
+    // vale o que não é a tela. Antes o som da tela podia chegar primeiro, passar por voz e calar a pessoa.
+    if (isVoiceStream(p, stream)) {
       for (const q of V.peers.values()) for (const [sid, el] of q.audios) {
         const qs = S.voice.get(q.userId);
         if (q.userId === p.userId && sid !== stream.id && !(qs && qs.screen === sid)) { el.pause(); el.srcObject = null; q.audios.delete(sid); }
@@ -3471,11 +3608,18 @@ function onTrack(p, e) {
     if (S.settings.outputId && a.setSinkId) a.setSinkId(S.settings.outputId).catch(() => {});
     applyVolumes();
     playAudio(a);
-    const st = S.voice.get(p.userId);
-    if (!st || st.screen !== stream.id) attachMeter(p.userId, stream);
+    if (isVoiceStream(p, stream)) attachMeter(p.userId, stream);
   }
   e.track.addEventListener("unmute", () => schedule("stage"));
-  e.track.addEventListener("ended", () => { try { stream.removeTrack(e.track); } catch {} schedule("stage"); });
+  e.track.addEventListener("ended", () => {
+    try { stream.removeTrack(e.track); } catch {}
+    if (!stream.getTracks().length && p.streams.get(stream.id) === stream) {
+      p.streams.delete(stream.id);
+      const a = p.audios.get(stream.id);
+      if (a) { a.pause(); a.srcObject = null; p.audios.delete(stream.id); }
+    }
+    schedule("stage");
+  }, { once: true });
   stream.onremovetrack = () => schedule("stage");
   schedule("stage");
 }
@@ -3501,19 +3645,32 @@ function showAudioUnlock() {
   };
   addEventListener("pointerdown", go, true); addEventListener("keydown", go, true);
 }
-// Conexão com alguém travou: tenta reiniciar; se não voltar, refaz a ligação do zero (só um lado refaz, para não brigar)
+// Conexão com alguém travou: 1º reinicia só o ICE (rápido, a chamada continua a mesma); se não voltar em duas
+// tentativas, refaz a ligação do zero. Só um lado refaz — o outro acompanha pela oferta com sessão nova.
+const ICE_WAIT = { disconnected: 2000, failed: 0 };
 function watchPeer(p) {
-  const pc = p.pc;
+  const state = p.pc.connectionState;
   clearTimeout(p.fixT);
-  if (pc.connectionState === "connected") { p.fails = 0; return; }
-  if (pc.connectionState !== "failed" && pc.connectionState !== "disconnected") return;
-  p.fixT = setTimeout(() => {
-    if (!V.peers.has(p.sock) || V.peers.get(p.sock) !== p) return;
-    if (pc.connectionState === "connected") return;
-    p.fails = (p.fails || 0) + 1;
-    if (p.fails <= 1) { try { pc.restartIce(); } catch {} watchPeer(p); return; }
-    if (S.socket && S.socket.id < p.sock) { console.warn("[voz] refazendo conexão com", user(p.userId).username); createPeer(p.sock, p.userId, true); }
-  }, pc.connectionState === "failed" ? 1500 : 6000);
+  if (state === "connected") { p.fails = 0; return; }
+  if (state in ICE_WAIT) p.fixT = setTimeout(() => repairPeer(p), ICE_WAIT[state]);
+}
+// O servidor voltou: reenvia a oferta que se perdeu na queda (mesmo com a voz de pé: pode ser a câmera ou a tela que ligou)
+function resync(p) {
+  p.fails = 0;
+  if (p.pc.signalingState === "have-local-offer") sendDesc(p); else repairPeer(p);
+}
+function repairPeer(p) {
+  if (V.peers.get(p.sock) !== p || p.pc.connectionState === "connected") return;
+  clearTimeout(p.fixT);
+  if (!S.socket || !S.socket.connected) { p.fixT = setTimeout(() => repairPeer(p), 2000); return; }   // sem servidor não há por onde combinar
+  if (++p.fails <= 2) {
+    if (p.pc.signalingState === "have-local-offer") sendDesc(p);      // a oferta anterior se perdeu no caminho
+    else try { p.pc.restartIce(); } catch {}
+    p.fixT = setTimeout(() => repairPeer(p), 5000);
+    return;
+  }
+  if (S.socket.id < p.sock) { console.warn("[voz] refazendo conexão com", user(p.userId).username); createPeer(p.sock, p.userId, true); }
+  else p.fixT = setTimeout(() => repairPeer(p), 8000);
 }
 function applyMic() { const en = !(S.muted || S.deaf); if (V.mic) V.mic.getAudioTracks().forEach(t => (t.enabled = en)); }
 function applyVolumes() {
@@ -3534,21 +3691,98 @@ function toggleMute() {
   afterAudioChange(); sfx(S.muted ? "mute" : "unmute");
 }
 function toggleDeaf() { S.deaf = !S.deaf; afterAudioChange(); sfx(S.deaf ? "deaf" : "undeaf"); }
-async function refreshMic() {
-  if (!V.channelId) return;
-  let s;
-  try { s = await getMic(); } catch { toast("Não foi possível acessar o microfone.", "error"); return; }
-  const old = V.mic;
-  V.mic = s;
-  applyMic();
-  const t = s.getAudioTracks()[0];
-  for (const p of V.peers.values()) {
-    if (p.senders.mic) await p.senders.mic.replaceTrack(t).catch(() => {});
-    else p.senders.mic = p.pc.addTrack(t, s);
-  }
-  if (old) stopMic(old);
-  attachMeter(S.me.id, s);
-  emit("voice:update", { muted: S.muted || S.deaf });
+async function refreshMic(quiet) {
+  if (!V.channelId) return false;
+  if (V.micBusy) return V.micBusy;            // duas trocas ao mesmo tempo deixariam um microfone aberto sem dono
+  const cid = V.channelId;
+  V.micBusy = (async () => {
+    let s;
+    try { s = await getMic(); }
+    catch { if (!quiet) toast("Não foi possível acessar o microfone.", "error"); return false; }
+    if (V.channelId !== cid) { stopMic(s); return false; }                 // saiu da call enquanto o microfone abria
+    const old = V.mic, t = s.getAudioTracks()[0];
+    V.mic = s;
+    applyMic();
+    for (const p of V.peers.values()) {
+      if (p.senders.mic) await p.senders.mic.replaceTrack(t).catch(e => console.warn("[mic] troca", e));
+      else if (p.tracksAdded) { p.voiceId = s.id; p.senders.mic = p.pc.addTrack(t, s); voicePriority(p.senders.mic); }
+    }
+    stopMic(old);
+    attachMeter(S.me.id, s);
+    emit("voice:update", { muted: S.muted || S.deaf });
+    watchMic();
+    return true;
+  })();
+  try { return await V.micBusy; } finally { V.micBusy = null; }
+}
+
+/* --- microfone que se recupera sozinho: fone desconectado, troca de aparelho, ligação do celular --- */
+const MIC_RETRY = [300, 1500, 4000, 10000];
+const micRaw = s => (s && (s._raw || s).getAudioTracks()[0]) || null;
+const micDead = () => { const t = micRaw(V.mic); return !t || t.readyState !== "live" || t.muted; };
+// Identifica o microfone que o sistema usaria agora. O navegador não troca sozinho quando o padrão muda.
+async function micWanted() {
+  const list = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "audioinput");
+  const d = (S.settings.inputId && list.find(x => x.deviceId === S.settings.inputId)) || list.find(x => x.deviceId === "default") || list[0];
+  return d ? d.deviceId + "|" + d.groupId : "";
+}
+function watchMic() {
+  clearTimeout(V.micT);
+  const s = V.mic, t = micRaw(s);
+  V.micHide = false;
+  if (!t) { micBar(true); return; }
+  if (s._watch) s._watch.abort();
+  micBar(false);
+  V.micTry = 0;
+  s._watch = new AbortController();
+  const opt = { signal: s._watch.signal };
+  t.addEventListener("ended", () => healMic(0), opt);
+  // "mute" aqui é o sistema cortando o som (ligação, outro app), não o botão de silenciar da Auryx
+  t.addEventListener("mute", () => healMic(1500), opt);
+  t.addEventListener("unmute", () => { clearTimeout(V.micT); V.micTry = 0; micBar(false); }, opt);
+  micWanted().then(id => { if (V.mic === s) V.micId = id; }).catch(() => {});
+}
+function unwatchMic() { clearTimeout(V.micT); V.micTry = 0; micBar(false); }
+function healMic(wait) {
+  clearTimeout(V.micT);
+  V.micT = setTimeout(async () => {
+    if (!V.channelId) return;
+    if (!micDead()) { micBar(false); return; }
+    micBar(true);
+    if (document.hidden && micRaw(V.mic) && micRaw(V.mic).readyState === "live") return;   // em ligação no celular: tenta quando voltar para a tela
+    const n = V.micTry || 0;
+    if (await refreshMic(true) && !micDead()) { toast("Microfone religado.", "ok", 2200); return; }
+    V.micTry = n + 1;
+    if (V.channelId && n + 1 < MIC_RETRY.length) healMic(MIC_RETRY[n + 1]);
+  }, wait == null ? MIC_RETRY[0] : wait);
+}
+function onDeviceChange() {
+  clearTimeout(V.devT);
+  V.devT = setTimeout(async () => {
+    if (!V.channelId) return;
+    if (micDead()) { V.micTry = 0; healMic(0); return; }
+    const id = await micWanted().catch(() => "");
+    if (id && V.micId && id !== V.micId) { V.micId = id; if (await refreshMic(true)) toast("Microfone trocado para o novo aparelho.", "info", 2600); }
+  }, 700);                                    // conectar um fone dispara vários avisos seguidos
+}
+function micBar(show) {
+  let el = $("#micBar");
+  if (!show || !V.channelId && !V.joining) { if (el) el.remove(); return; }
+  if (el || V.micHide) return;
+  el = document.createElement("div");
+  el.id = "micBar"; el.className = "mic-bar"; el.setAttribute("role", "status");
+  el.innerHTML = `${ic("micOff", "sm")}<span><b>Seu microfone está mudo</b><small>Ninguém está ouvindo você</small></span><button class="btn sm primary" type="button" data-fix>Religar</button><button class="icon-btn" type="button" data-hide aria-label="Esconder aviso">${ic("x", "sm")}</button>`;
+  el.querySelector("[data-hide]").onclick = () => { V.micHide = true; el.remove(); };
+  el.querySelector("[data-fix]").onclick = async e => {
+    const b = e.currentTarget;
+    b.classList.add("loading");
+    V.micTry = 0;
+    const ok = await refreshMic();
+    b.classList.remove("loading");
+    if (ok && !micDead()) toast("Microfone religado.", "ok", 2200);
+    else if (ok) micBar(true);
+  };
+  document.body.append(el);
 }
 
 /* --- transmissão de tela: só é codificada para quem assiste --- */
@@ -3864,8 +4098,7 @@ function watch(uid) {
   const st = S.voice.get(uid), p = peerByUser(uid);
   if (!st || !st.screen || !p) { toast("Ainda conectando com essa pessoa — tente de novo em instantes.", "warn"); return; }
   V.watching.add(uid);
-  const conn = navigator.connection || {};
-  sig(p.sock, { watch: true, dev: { w: Math.round(screen.width * (devicePixelRatio || 1)), h: Math.round(screen.height * (devicePixelRatio || 1)), mobile: matchMedia("(pointer: coarse)").matches || !!ANDROID, slow: /(^|-)2g|3g/.test(conn.effectiveType || "") || !!conn.saveData } });
+  sendWatch(p);
   V.focus = uid + ":screen";
   schedule("stage");
 }
@@ -4367,7 +4600,7 @@ function askControl(p) {
         if (!V.peers.has(p.sock) || !V.screen) return;
         const now = Date.now(), pad = padReady();
         // info = controles que a pessoa tem (nome), off = desligados na aba Controles, act = último movimento de cada um
-        V.granted.set(p.sock, { uid: p.userId, mode, alt: false, since: now, last: now, logAt: now, pad, pads: new Map(), info: [], off: new Set(), act: new Map() });
+        V.granted.set(p.sock, { uid: p.userId, mode, keys: new Set(), since: now, last: now, logAt: now, pad, pads: new Map(), info: [], off: new Set(), act: new Map() });
         ctrlLogAdd({ at: now, uid: p.userId, name: u.username, mode });
         ctrlWatch();
         // pad: 2 = este PC cria controles de Xbox virtuais (cada pessoa vira outro jogador no jogo)
@@ -4386,7 +4619,8 @@ function endGrant(sock, silent, why) {
   const g = V.granted.get(sock);
   if (!g) return;
   V.granted.delete(sock);
-  agentSend("u 0\nu 1\nu 2");
+  // solta o que ficou apertado (a pessoa pode ter caído segurando uma tecla)
+  agentSend(["u 0", "u 1", "u 2", ...[...g.keys].map(vk => `k 0 ${vk} ${EXT_VK.has(vk) ? 1 : 0}`)].join("\n"));
   freePads(g);                                   // tira os controles virtuais dessa pessoa do Windows
   if (!silent) sig(sock, { ctrlEnd: true });
   ctrlLogEnd(g, why);
@@ -4433,13 +4667,24 @@ function onRemoteInput(p, data) {
     } else if (a[0] === "k") {
       const down = a[1] === "1", vk = Math.round(+a[2]);
       if (!(vk > 0 && vk < 255)) continue;
-      if (vk === 164 || vk === 165) g.alt = down;
-      if (g.mode !== "full" && (vk === 91 || vk === 92 || vk === 93)) continue;           // tecla Windows bloqueada no co-op
-      if (g.mode !== "full" && vk === 115 && g.alt) continue;                              // Alt+F4 bloqueado no co-op
+      if (down && g.mode !== "full" && coopKeyBlocked(g.keys, vk)) continue;
+      if (down) g.keys.add(vk); else if (!g.keys.delete(vk)) continue;                     // só solta o que foi apertado de verdade
       out.push(`k ${down ? 1 : 0} ${vk} ${EXT_VK.has(vk) || a[3] === "1" ? 1 : 0}`);
     }
   }
   if (out.length) agentSend(out.join("\n"));
+}
+
+/* Co-op: só teclas de jogo chegam ao PC de quem transmite. Ficam de fora as que não existem no teclado do app
+   (mídia, suspender, abrir programas) e as combinações que tiram a pessoa do jogo: tecla Windows, Menu,
+   Alt+Tab, Alt+Esc, Alt+F4, Alt+Espaço, Ctrl+Esc e Ctrl+Shift+Esc. No "Controle total" elas passam: é acesso completo, com permissão. */
+const COOP_VK = new Set(Object.values(VK).map(k => k[0]).concat(16, 17, 18).filter(vk => vk < 91 || vk > 93));
+const VK_ALT = [18, 164, 165], VK_CTRL = [17, 162, 163];
+function coopKeyBlocked(held, vk) {
+  if (!COOP_VK.has(vk)) return true;
+  const alt = VK_ALT.some(k => held.has(k)), ctrl = VK_CTRL.some(k => held.has(k));
+  if (alt && (vk === 9 || vk === 27 || vk === 32 || vk === 115)) return true;
+  return ctrl && vk === 27;
 }
 
 /* --- lado de quem controla --- */
@@ -4633,6 +4878,7 @@ function wireControlInput() {
     const k = VK[e.code];
     if (!k) return;
     e.preventDefault(); e.stopPropagation();
+    if (down && c.mode !== "full" && coopKeyBlocked(c.keys, k[0])) return;
     if (down) c.keys.add(k[0]); else c.keys.delete(k[0]);
     dcSend(`k ${down ? 1 : 0} ${k[0]} ${k[1] ? 1 : 0}`);
   };
@@ -4732,6 +4978,7 @@ function onVoiceState(st) {
     if (st.channelId === V.channelId && (!prev || prev.channelId !== st.channelId)) sfx("join");
     if (prev && prev.sock !== st.sock) { const p = V.peers.get(prev.sock); if (p) closePeer(p); }
   }
+  if (!prev && !st.screen && V.watching.has(st.userId) && Date.now() > (V.watchKeep || 0)) V.watching.delete(st.userId);
   if (prev && prev.screen && prev.screen !== st.screen && V.watching.has(st.userId)) {
     V.watching.delete(st.userId);
     if (st.screen) setTimeout(() => watch(st.userId), 400);
@@ -4835,7 +5082,6 @@ function updateTile(el, t) {
   const sig = [t.kind, hasVideo, t.v.muted, t.v.deaf, u.username, u.avatar, u.color, u.banner, JSON.stringify(u.bp || ""), S.settings.reduceMotion, t.watching, V.focus === t.key, ctrl && V.controlling.mode].join("|");
   if (el._sig === sig) return;
   el._sig = sig;
-  for (const n of [...el.children]) if (n.tagName !== "VIDEO") n.remove();
   const btn = (act, icon, tip) => `<button data-act="${act}" data-uid="${u.id}" data-tip="${tip}">${ic(icon)}</button>`;
   let h = "";
   if (t.kind === "screen") {
@@ -4855,7 +5101,10 @@ function updateTile(el, t) {
     { const pp = mine ? null : peerByUser(u.id), cs = pp && pp.pc.connectionState; if (cs === "failed" || cs === "disconnected" || (pp && cs === "new" && Date.now() - (t.v.at || 0) > 15000)) h += `<div class="tile-conn" data-tip="Sem conexão de voz com essa pessoa — tentando de novo">${ic("signal", "xs")}Reconectando…</div>`; }
     h += `<div class="tile-btns">${btn("tile-focus", "focus", V.focus === t.key ? "Sair do foco" : "Focar")}${hasVideo ? btn("fullscreen", "maximize", "Tela cheia") : ""}</div>`;
   }
-  el.insertAdjacentHTML("beforeend", h);
+  keepImages(el, () => {
+    for (const n of [...el.children]) if (n.tagName !== "VIDEO") n.remove();
+    el.insertAdjacentHTML("beforeend", h);
+  });
 }
 function renderStage() {
   updateMini();
@@ -4921,7 +5170,8 @@ function overlayState() {
     const u = user(v.userId);
     return {
       id: v.userId, name: u.username || "?", color: u.color || "#555",
-      av: IS_IMG(u.avatar) ? new URL(u.avatar, location.origin).href : u.avatar || "",
+      // "?ov=1": cópia separada no cache, com a permissão para a janela da sobreposição (que não é deste site) mostrar a imagem
+      av: IS_IMG(u.avatar) ? new URL(u.avatar + (u.avatar.startsWith("/f/") ? "?ov=1" : ""), location.origin).href : u.avatar || "",
       speaking: V.speaking.has(v.userId) && !(v.userId === S.me.id && (S.muted || S.deaf)),
       muted: v.userId === S.me.id ? !!(S.muted || S.deaf) : !!v.muted, deaf: v.userId === S.me.id ? !!S.deaf : !!v.deaf, live: !!v.screen
     };
@@ -5604,48 +5854,44 @@ function mountBoard(el) {
 }
 
 /* --- Jogo da velha --- */
-const TTT_LINES = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [0, 3, 6], [1, 4, 7], [2, 5, 8], [0, 4, 8], [2, 4, 6]];
-function tttWinner(b) {
-  for (const [a, c, d] of TTT_LINES) if (b[a] && b[a] === b[c] && b[a] === b[d]) return { w: b[a], line: [a, c, d] };
-  return b.every(Boolean) ? { w: "draw", line: [] } : null;
-}
+// As regras ficam no servidor (lib/velha.js). Aqui só se desenha o estado e se manda a intenção da jogada.
+// O texto entra por textContent, nunca como HTML.
 function mountTTT(el) {
   const st = () => (V.act && V.act.type === "ttt" ? V.act.state : null);
-  const push = s => emit("act:state", { state: s }).then(r => r.error && toast(r.error, "error"));
+  const send = msg => emit("act:ttt", msg).then(r => r.error && toast(r.error, "warn"));
+  const node = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+  const button = (cls, text, msg) => { const b = node("button", cls, text); b.type = "button"; b.onclick = () => send(msg); return b; };
+  const nameOf = id => user(id).username || "?";
   let lastWin = "";
   const draw = () => {
     const s = st();
     if (!s) return;
-    const mine = s.x === S.me.id ? "X" : s.o === S.me.id ? "O" : "";
-    const res = tttWinner(s.b);
-    const who = m => (m === "X" ? s.x : s.o);
-    const pl = m => who(m) ? `${avatar(user(who(m)), 26)}<b>${esc(user(who(m)).username)}</b>` : `<button class="btn sm" data-join="${m}">Jogar como ${m}</button>`;
-    const status = res ? (res.w === "draw" ? "Deu velha! 🤝" : `${esc(user(who(res.w)).username || res.w)} venceu! 🏆`) : !s.x || !s.o ? "Esperando jogadores…" : `Vez de ${esc(user(who(s.turn)).username)} (${s.turn})`;
-    el.innerHTML = `<div class="ttt"><div class="ttt-players"><div class="tp${s.turn === "X" && !res ? " on" : ""}"><span class="mark x">X</span>${pl("X")}<em>${s.score.X}</em></div><div class="tp${s.turn === "O" && !res ? " on" : ""}"><span class="mark o">O</span>${pl("O")}<em>${s.score.O}</em></div></div>
-      <div class="ttt-board">${s.b.map((v, i) => `<button class="cell${v ? " " + v.toLowerCase() : ""}${res && res.line.includes(i) ? " win" : ""}" data-cell="${i}" ${v || res || mine !== s.turn || !s.x || !s.o ? "disabled" : ""}>${v}</button>`).join("")}</div>
-      <div class="ttt-status">${status}</div>${res ? `<button class="btn primary sm" data-again>Nova rodada</button>` : ""}${mine ? `<button class="btn ghost sm" data-quit>Sair do jogo</button>` : ""}</div>`;
-    const key = res ? res.w + s.b.join("") : "";
-    if (res && key !== lastWin) { lastWin = key; if (res.w !== "draw" && who(res.w) === S.me.id) confetti(); sfx(res.w === "draw" ? "unlive" : "live"); }
-  };
-  el.addEventListener("click", e => {
-    const s = st();
-    if (!s) return;
-    const j = e.target.closest("[data-join]");
-    if (j) { const k = j.dataset.join.toLowerCase(); if (s.x === S.me.id || s.o === S.me.id) return; push({ ...s, [k]: S.me.id }); return; }
-    const c = e.target.closest("[data-cell]");
-    if (c) {
-      const mine = s.x === S.me.id ? "X" : s.o === S.me.id ? "O" : "";
-      const i = +c.dataset.cell;
-      if (!mine || s.turn !== mine || !s.x || !s.o || s.b[i] || tttWinner(s.b)) return;
-      const b = s.b.slice(); b[i] = mine;
-      const res = tttWinner(b), score = { ...s.score };
-      if (res && res.w !== "draw") score[res.w]++;
-      push({ ...s, b, turn: mine === "X" ? "O" : "X", score });
-      return;
+    const mine = s.x === S.me.id ? "X" : s.o === S.me.id ? "O" : "", who = m => (m === "X" ? s.x : s.o);
+    const root = node("div", "ttt"), players = node("div", "ttt-players"), board = node("div", "ttt-board");
+    for (const m of ["X", "O"]) {
+      const tp = node("div", "tp" + (s.turn === m && !s.win ? " on" : ""));
+      tp.append(node("span", "mark " + m.toLowerCase(), m));
+      if (who(m)) { tp.insertAdjacentHTML("beforeend", avatar(user(who(m)), 26)); tp.append(node("b", "", nameOf(who(m)))); }
+      else if (!mine) tp.append(button("btn sm", "Jogar como " + m, { op: "join", as: m }));
+      else tp.append(node("b", "", "Esperando…"));
+      tp.append(node("em", "", String(s.score[m])));
+      players.append(tp);
     }
-    if (e.target.closest("[data-again]")) push({ ...s, b: Array(9).fill(""), turn: tttWinner(s.b)?.w === "X" ? "O" : "X" });
-    if (e.target.closest("[data-quit]")) push({ ...s, x: s.x === S.me.id ? "" : s.x, o: s.o === S.me.id ? "" : s.o, b: Array(9).fill(""), turn: "X" });
-  });
+    s.b.forEach((v, i) => {
+      const c = button("cell" + (v === "X" ? " x" : v === "O" ? " o" : "") + (s.line.includes(i) ? " win" : ""), v, { op: "play", i });
+      c.disabled = !!v || !!s.win || !mine || mine !== s.turn || !s.x || !s.o;
+      c.setAttribute("aria-label", `Casa ${i + 1}${v ? ": " + v : ""}`);
+      board.append(c);
+    });
+    const status = s.win === "draw" ? "Deu velha! 🤝" : s.win ? `${nameOf(who(s.win))} venceu! 🏆` : !s.x || !s.o ? "Esperando jogadores…" : s.turn === mine ? "Sua vez!" : `Vez de ${nameOf(who(s.turn))} (${s.turn})`;
+    root.append(players, board, node("div", "ttt-status", status));
+    if (s.win && mine) root.append(button("btn primary sm", "Nova rodada", { op: "again" }));
+    if (mine) root.append(button("btn ghost sm", "Sair do jogo", { op: "quit" }));
+    el.replaceChildren(root);
+    const key = s.win ? s.win + s.b.join("") + s.score.X + s.score.O : "";
+    if (key && key !== lastWin) { if (s.win !== "draw" && who(s.win) === S.me.id) confetti(); sfx(s.win === "draw" ? "unlive" : "live"); }
+    lastWin = key;
+  };
   draw();
   el._update = draw;
 }
@@ -6296,7 +6542,7 @@ function applySettings() {
   applyAccent();
   root.classList.toggle("reduce-motion", !!st.reduceMotion);
   const meta = $('meta[name="theme-color"]');
-  if (meta) meta.content = st.theme === "light" ? "#e4e6ef" : st.theme === "midnight" ? "#000000" : "#0b0c14";
+  if (meta) meta.content = st.theme === "light" ? "#e3e0f0" : st.theme === "midnight" ? "#000000" : "#100d1f";
 }
 function userSettings(initial) {
   settingsShell([
@@ -7446,7 +7692,12 @@ function wire() {
       if (!document.hidden && !S.socket.connected && !LOCAL) S.socket.connect();   // voltou ao app: reconecta na hora
     }
     if (!document.hidden) maybeRead();
+    if (!document.hidden && V.channelId) {
+      if (V.mic && V.mic._ctx && V.mic._ctx.state !== "running") V.mic._ctx.resume().catch(() => {});   // o sistema pausou a supressão de ruído
+      if (micDead()) { V.micTry = 0; healMic(0); }
+    }
   });
+  if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) navigator.mediaDevices.addEventListener("devicechange", onDeviceChange);
   if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", e => {
     if (e.data && e.data.type === "open") openFromUrl(e.data.url);
     if (e.data && e.data.type === "update") showUpdateBar();

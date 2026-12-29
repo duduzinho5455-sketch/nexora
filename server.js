@@ -863,7 +863,9 @@ const meView = u => ({ ...pubUser(u), statusPref: u.status || "online", email: m
   planInfo: u.plan && planOf(u) ? { tier: u.plan.tier, until: u.plan.until } : null,
   accent: rankOf(u) >= NEED.accent && u.accent ? u.accent : null, accentSaved: u.accent || null, ringPref: u.ring || "",
   msgMax: MSG_MAX[rankOf(u)] });
-const failKey = new Map();   // tentativas erradas por conta: bloqueio de 15 min após 8 erros
+const { createGuard, waitText } = require("./lib/tentativas");
+const loginGuard = createGuard();          // senha errada: espera crescente por IP + conta
+setInterval(() => loginGuard.sweep(), 10 * 60e3).unref();
 
 async function handleAuth(req, res, kind) {
   if (limited(clientIp(req))) return sendJson(res, 429, { error: "Muitas tentativas. Aguarde um minuto." });
@@ -898,14 +900,18 @@ async function handleAuth(req, res, kind) {
     const login = str(body.username, 200).toLowerCase();
     const id = login.includes("@") ? byEmail.get(login) : byName.get(login);
     const user = id ? db.users[id] : null;
-    const f = user && failKey.get(user.id);
-    if (f && f.until > Date.now()) throw new HttpError(429, `Conta bloqueada por segurança após muitas tentativas. Tente em ${Math.ceil((f.until - Date.now()) / 60000)} min ou recupere a senha.`);
+    // conta que não existe também conta (a resposta é igual: não revela quem tem cadastro)
+    const ip = clientIp(req), who = user ? user.id : "?" + login;
+    const tooMany = ms => new HttpError(429, `Muitas senhas erradas neste aparelho ou rede. Tente de novo em ${waitText(ms)} ou recupere a senha.`);
+    const wait = loginGuard.wait(ip, who);
+    if (wait) throw tooMany(wait);
     const hash = await scrypt(password, user ? user.salt : "auryx-sal-falso");
     if (!user || !crypto.timingSafeEqual(hash, Buffer.from(user.hash, "hex"))) {
-      if (user) { const g = failKey.get(user.id) || { n: 0, until: 0 }; g.n++; if (g.n >= 8) { g.until = Date.now() + 15 * 60e3; g.n = 0; } failKey.set(user.id, g); }
+      const ms = loginGuard.fail(ip, who);
+      if (ms) throw tooMany(ms);
       throw new HttpError(401, "Usuário ou senha incorretos.");
     }
-    failKey.delete(user.id);
+    loginGuard.ok(ip, who);
     if (user.banned) throw new HttpError(403, `Sua conta foi suspensa pela equipe da Auryx.${user.banned.reason ? " Motivo: " + user.banned.reason : ""}`);
     const token = newSession(req, res, user);
     sendJson(res, 200, { token, verify: needsVerify(user), email: maskEmail(user.email) });
@@ -963,7 +969,7 @@ async function handleAccountApi(req, res, route) {
       user.salt = crypto.randomBytes(16).toString("hex");
       user.hash = (await scrypt(password, user.salt)).toString("hex");
       user.emailVerified = true;          // recebeu o código no e-mail: o e-mail é dele
-      failKey.delete(user.id);
+      loginGuard.clear(user.id);
       for (const [k, v] of Object.entries(db.sessions)) if (v.userId === user.id) delete db.sessions[k];   // sai de todos os aparelhos
       io.in("u:" + user.id).disconnectSockets(true);
       const token = newSession(req, res, user);
@@ -988,8 +994,14 @@ const BK = require("./backup");
 const BACKUP_KEEP = 3, BACKUP_EVERY = 24 * 3600e3, BACKUP_PIN_DAYS = 30;   // "antes-…" (antes de migrações) ficam 30 dias
 const BACKUP_DIR = path.join(DATA_DIR, "backups");
 const backupKey = BK.keyOf(process.env.BACKUP_KEY || "");
+// Sem BACKUP_KEY em produção, nenhuma cópia sai do servidor (e-mail ou Drive): ela iria em texto puro.
+// A cópia interna continua sendo feita — fica no mesmo banco que já tem esses dados.
+const PRODUCTION = !!process.env.RENDER || process.env.NODE_ENV === "production";
+const NO_KEY = "BACKUP_KEY não está definida: a cópia externa foi bloqueada para não sair sem criptografia. Defina BACKUP_KEY no servidor.";
+const backupBlocked = () => PRODUCTION && !backupKey;
 const backupState = { last: 0, running: false, lastMail: null, lastError: null, drive: null };
 async function backupInit() {
+  if (backupBlocked()) console.error("[CRÍTICO] " + NO_KEY);
   if (pg) {
     await pg.query("CREATE TABLE IF NOT EXISTS nexora_backups (id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), size INT NOT NULL, reason TEXT NOT NULL DEFAULT '', data BYTEA NOT NULL)");
     // integridade: SHA-256 do conteúdo, se está criptografado e se passou na conferência
@@ -1097,6 +1109,13 @@ async function backupNow(reason) {
 }
 // cópias fora do banco: Google Drive e e-mail do dono (cada uma com o próprio resultado no painel)
 async function backupSend(id, blob, enc) {
+  if (!enc && backupBlocked()) {
+    console.error("[CRÍTICO] " + NO_KEY);
+    backupState.lastMail = { at: Date.now(), ok: false, error: NO_KEY };
+    if (driveOn()) backupState.drive = { at: Date.now(), ok: false, error: NO_KEY };
+    backupNotify(NO_KEY);
+    return;
+  }
   const name = id + (enc ? ".axb" : ".json.gz"), fails = [];
   if (driveOn()) {
     try { const f = await driveUpload(name, blob); backupState.drive = { at: Date.now(), ok: true, name, id: f.id }; }
@@ -1328,7 +1347,7 @@ async function handleUpload(req, res) {
   save();
   sendJson(res, 200, { id, name, type, size: buf.length, url: fileUrl(id, name) });
 }
-async function serveFile(req, res, rawPath) {
+async function serveFile(req, res, rawPath, overlay) {
   const m = rawPath.match(/^\/f\/([A-Za-z0-9_-]{12,40})(\/|$)/);
   const meta = m && db.files[m[1]];
   if (!meta) { res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }); res.end("Arquivo não encontrado"); return; }
@@ -1338,10 +1357,13 @@ async function serveFile(req, res, rawPath) {
     if (!viewer || (viewer.id !== meta.o && !isAdmin(viewer))) { res.writeHead(403, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" }); res.end("Sem permissão para ver este arquivo."); return; }
   }
   const etag = `"${m[1]}"`;
+  // A sobreposição do app de PC abre de um arquivo local (file://), então "same-origin" barrava o avatar com GIF.
+  // Libera só para ela: imagem pública, pedida pelo app de PC. Outros sites continuam sem poder usar os arquivos.
+  const forOverlay = overlay && !meta.p && /^image\//.test(meta.t) && /\bAuryxDesktop\//.test(String(req.headers["user-agent"] || ""));
   const headers = {
     "cache-control": meta.p ? "private, no-store" : "public, max-age=31536000, immutable", etag,
     "x-content-type-options": "nosniff", "content-security-policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'",
-    "cross-origin-resource-policy": "same-origin"
+    "cross-origin-resource-policy": forOverlay ? "cross-origin" : "same-origin", ...(overlay ? { vary: "user-agent" } : {})
   };
   if (req.headers["if-none-match"] === etag) { res.writeHead(304, headers); res.end(); return; }
   const buf = await getFileData(m[1]);
@@ -1379,7 +1401,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && pathname === "/api/upload") return await handleUpload(req, res);
     const acct = /^\/api\/account\/(verify|resend|cookie|forgot|reset)$/.exec(pathname);
     if (req.method === "POST" && acct) return await handleAccountApi(req, res, acct[1]);
-    if (pathname.startsWith("/f/") && (req.method === "GET" || req.method === "HEAD")) return await serveFile(req, res, u.pathname);
+    if (pathname.startsWith("/f/") && (req.method === "GET" || req.method === "HEAD")) return await serveFile(req, res, u.pathname, u.searchParams.get("ov") === "1");
     if (req.method === "GET" && pathname === "/api/account/export") return await handleExport(req, res);
     if (req.method === "POST" && pathname === "/api/csp") return await handleCsp(req, res);
     const bk = req.method === "GET" && pathname.match(/^\/api\/admin\/backup\/(nexora-\d+-\w+)$/);
@@ -1678,11 +1700,29 @@ function leaveVoice(sock) {
   if (![...voice.values()].some(x => x.cid === v.cid) && acts.has(v.cid)) {
     acts.delete(v.cid);
     vTo(v.sid).emit("act:sum", { channelId: v.cid, type: null });
+  } else {
+    // quem jogava a velha saiu da call: libera o lugar para outra pessoa
+    const a = acts.get(v.cid);
+    const next = a && a.type === "ttt" ? TTT.leave(a.state, v.uid) : null;
+    if (next && next !== a.state) { a.state = next; io.to("v:" + v.cid).emit("act", actView(v.cid, a)); }
   }
 }
 /* Atividades da call: um estado por sala de voz, guardado só na memória */
 const acts = new Map(); // channelId -> { type, state, by, strokes }
 const ACT_TYPES = ["yt", "sp", "board", "ttt"];
+const TTT = require("./lib/velha");
+const JOGOS = require("./lib/jogos");
+// Estado da música enviado pelo cliente: só passam os campos conhecidos, no formato certo
+const YT_ID = /^[A-Za-z0-9_-]{11}$/, SP_URI = /^spotify:(track|album|playlist|episode|show|artist):[A-Za-z0-9]{10,40}$/;
+function cleanMusic(type, s) {
+  const [k, re] = type === "yt" ? ["vid", YT_ID] : ["uri", SP_URI];
+  const good = v => typeof v === "string" && re.test(v);
+  const pos = Number(s.pos);
+  return {
+    [k]: good(s[k]) ? s[k] : "", playing: !!s.playing && good(s[k]), pos: Number.isFinite(pos) ? Math.max(0, Math.min(864e3, pos)) : 0,
+    at: Date.now(), queue: (Array.isArray(s.queue) ? s.queue : []).filter(good).slice(0, 50)   // "at" = relógio do servidor, para sincronizar
+  };
+}
 const actView = (cid, a) => (a ? { channelId: cid, type: a.type, state: a.state, by: a.by, strokes: a.type === "board" ? a.strokes : undefined } : { channelId: cid, type: null });
 function systemMsg(s, userId, kind) {
   const ch = s.channels.find(c => c.type === "text");
@@ -2912,7 +2952,7 @@ io.on("connection", socket => {
     if (password.length < 8 || password.length > 128 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) fail("A nova senha precisa ter 8+ caracteres, com letras e números.");
     u.salt = crypto.randomBytes(16).toString("hex");
     u.hash = (await scrypt(password, u.salt)).toString("hex");
-    failKey.delete(u.id);
+    loginGuard.clear(u.id);
     if (u.id !== adm.id) {
       for (const [k, v] of Object.entries(db.sessions)) if (v.userId === u.id) delete db.sessions[k];   // sai de todos os aparelhos
       io.in("u:" + u.id).disconnectSockets(true);
@@ -3041,7 +3081,7 @@ io.on("connection", socket => {
     if (!isOwnerUser(me()) && !isMod(me())) fail("Só o ADM Supremo e os Moderadores veem os backups.");
     const list = await backupList();
     return { list, running: backupState.running, mail: backupState.lastMail, every: BACKUP_EVERY, keep: BACKUP_KEEP,
-      enc: !!backupKey, drive: { on: driveOn(), last: backupState.drive, keep: GD.keep }, lastError: backupState.lastError };
+      enc: !!backupKey, blocked: backupBlocked(), drive: { on: driveOn(), last: backupState.drive, keep: GD.keep }, lastError: backupState.lastError };
   });
   on("admin:backup:now", async () => {
     if (!isOwnerUser(me()) && !isMod(me())) fail("Só o ADM Supremo e os Moderadores fazem backup.");
@@ -3166,22 +3206,26 @@ io.on("connection", socket => {
   });
 
   /* ---------- catálogo de jogos ---------- */
-  const gameView = g => ({ id: g.id, name: g.name, url: g.url, category: g.category || "", status: g.status, embed: g.embed !== false, img: g.img || "", desc: g.desc || "", order: g.order || 0 });
+  const gameView = g => ({ id: g.id, name: g.name, url: g.url, players: g.players || "", category: g.category || "", status: g.status, embed: g.embed !== false, img: g.img || "", desc: g.desc || "", order: g.order || 0 });
   on("games:list", () => ({ games: (db.games || []).slice().sort((a, b) => (a.order || 0) - (b.order || 0) || a.name.localeCompare(b.name)).map(gameView) }));
   on("games:save", ({ game }) => {
     requireAdmin();
     if (!game || typeof game !== "object") fail("Dados inválidos.");
     const name = str(game.name, 60), url = str(game.url, 400), category = str(game.category, 30), desc = str(game.desc, 300);
     if (name.length < 2) fail("Dê um nome ao jogo.");
-    let u;
-    try { u = new URL(url); } catch { fail("Endereço inválido. Use um link https://"); }
-    if (u.protocol !== "https:") fail("O endereço precisa começar com https://");
-    const img = typeof game.img === "string" && (game.img === "" || /^https:\/\/\S+$/.test(game.img) || FILE_URL_RE.test(game.img)) ? game.img.slice(0, 400) : "";
+    let href = url;
+    if (!JOGOS.JOGO_URL.test(url)) {         // jogo próprio da Auryx (/jogos/…) ou um site https
+      let u;
+      try { u = new URL(url); } catch { fail("Endereço inválido. Use um link https://"); }
+      if (u.protocol !== "https:") fail("O endereço precisa começar com https://");
+      href = u.href;
+    }
+    const img = typeof game.img === "string" && (game.img === "" || JOGOS.CAPA_URL.test(game.img) || /^https:\/\/\S+$/.test(game.img) || FILE_URL_RE.test(game.img)) ? game.img.slice(0, 400) : "";
     const status = ["on", "off", "soon"].includes(game.status) ? game.status : "on";
     db.games = db.games || [];
     let g = typeof game.id === "string" ? db.games.find(x => x.id === game.id) : null;
     if (!g) { if (db.games.length >= 200) fail("Limite de jogos atingido."); g = { id: newId(), created: Date.now(), order: db.games.length + 1 }; db.games.push(g); }
-    Object.assign(g, { name, url: u.href, category, desc, img, status, embed: game.embed !== false });
+    Object.assign(g, { name, url: href, category, desc, img, status, embed: game.embed !== false });
     if (Number.isFinite(+game.order)) g.order = Math.max(0, Math.min(999, Math.round(+game.order)));
     audit("game:save", g.id, { game: g.name, status });
     save();
@@ -3398,7 +3442,7 @@ io.on("connection", socket => {
     if (!ACT_TYPES.includes(type)) fail("Atividade inválida.");
     const state = type === "yt" ? { vid: "", title: "", playing: false, pos: 0, at: Date.now(), queue: [] }
       : type === "sp" ? { uri: "", playing: false, pos: 0, at: Date.now(), queue: [] }
-      : type === "ttt" ? { b: Array(9).fill(""), x: "", o: "", turn: "X", win: "", score: { X: 0, O: 0 } } : {};
+      : type === "ttt" ? TTT.create() : {};
     const a = { type, state, by: uid, strokes: [] };
     acts.set(v.cid, a);
     io.to("v:" + v.cid).emit("act", actView(v.cid, a));
@@ -3413,9 +3457,16 @@ io.on("connection", socket => {
   on("act:state", ({ state }) => {
     const v = myVoice(), a = acts.get(v.cid);
     if (!a || !state || typeof state !== "object") fail("Nenhuma atividade aberta.");
-    if (JSON.stringify(state).length > 20000) fail("Estado grande demais.");
-    if (a.type === "yt" || a.type === "sp") state.at = Date.now();   // relógio do servidor para sincronizar
-    a.state = state;
+    if (a.type !== "yt" && a.type !== "sp") fail("Atualize a página para continuar jogando.");   // velha: act:ttt · lousa: act:ev
+    a.state = cleanMusic(a.type, state);
+    io.to("v:" + v.cid).emit("act", actView(v.cid, a));
+  });
+  on("act:ttt", msg => {
+    const v = myVoice(), a = acts.get(v.cid);
+    if (!a || a.type !== "ttt") fail("O jogo da velha não está aberto.");
+    const r = TTT.apply(a.state, uid, msg);
+    if (r.error) fail(r.error);
+    a.state = r.state;
     io.to("v:" + v.cid).emit("act", actView(v.cid, a));
   });
   socket.on("act:ev", ev => {
@@ -3554,6 +3605,36 @@ function runMigrations() {
   console.log(`  Migração ${NEXOS_MIGRATION}: ${ended} sessões encerradas, ${sent} notificações enviadas.`);
 }
 
+/* Atualização de dezembro/2026: põe os jogos novos no catálogo e fixa o aviso (cada pessoa vê uma vez, ao abrir).
+   A versão nova do site é obrigatória e entra sozinha: veja forceUpdate() no app.js. */
+const UPDATE_ID = "2026-12-jogos-e-calls";
+const UPDATE_ANNOUNCE = {
+  title: "A Auryx foi atualizada",
+  text: `Você já está na versão nova. O que mudou:
+
+🎮 Dez jogos novos na aba Jogos: Damas, Quatro em Linha, Cobra Neon, Sudoku, Palavra Secreta e mais. Abrem na hora, no PC e no celular.
+
+🎧 Calls mais firmes: se a internet cair ou o servidor reiniciar, você volta para a call sozinho, com a câmera e a tela que estavam ligadas.
+
+🎙️ Se o microfone parar ou você trocar de fone, a Auryx tenta religar sozinha e avisa quando ninguém está te ouvindo.
+
+🔐 Login mais protegido: ninguém consegue mais trancar a sua conta errando a senha de propósito.
+
+🎨 Visual novo no app, no login e no site. No celular, os atalhos agora ficam embaixo.
+
+Usa o app de Windows? Baixe a versão nova em auryxnexos.com.br/site para o avatar aparecer na sobreposição dos jogos.`
+};
+function runUpdate() {
+  if (db.migrations.includes(UPDATE_ID)) return;
+  const n = JOGOS.acrescentar(db.games);
+  const b9 = db.games.find(g => g.id === "bunker9");
+  if (b9) { b9.players = b9.players || "on"; b9.img = b9.img || "/jogos/capas/bunker9.svg"; }
+  db.settings.announce = { id: UPDATE_ID, ...UPDATE_ANNOUNCE, by: "Equipe Auryx", at: Date.now() };
+  db.migrations.push(UPDATE_ID);
+  db.audit.push({ at: Date.now(), admin: "", action: "migration", target: "", details: { reason: `Atualização de dezembro: ${n} jogos novos no catálogo e aviso fixado` } });
+  save();
+}
+
 loadDb().then(async () => {
   try { await backupInit(); backupSchedule(); } catch (e) { console.error("Backup indisponível:", e.message); }
   // mensagens em tabela própria (migração única, com backup antes e conferência depois)
@@ -3564,6 +3645,7 @@ loadDb().then(async () => {
   // cópia de segurança antes de mexer em tudo (só na primeira vez)
   if (!db.migrations.includes(NEXOS_MIGRATION)) { try { await backupNow("antes da atualização Nexos"); } catch (e) { console.error("Backup antes da migração:", e.message); } }
   try { runMigrations(); } catch (e) { console.error("Migração falhou:", e); }
+  try { runUpdate(); } catch (e) { console.error("Atualização 2026-12 falhou:", e); }
   // SanTHsz vira Moderador (uma vez só; se a conta ainda não existir, tenta de novo no próximo boot)
   try {
     const M = "2026-11-mod-santhsz", id = byName.get("santhsz");

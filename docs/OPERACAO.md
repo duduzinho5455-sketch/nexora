@@ -50,7 +50,7 @@ Sem `DATABASE_URL`, tudo fica em `data/nexora.json` (só para testes locais).
 | Variável | Para quê | Obrigatória |
 |---|---|---|
 | `DATABASE_URL` | Banco PostgreSQL | Sim |
-| `BACKUP_KEY` | Senha que criptografa os backups. **Guarde fora do Render** (gerenciador de senhas): sem ela o backup não abre. | Recomendada |
+| `BACKUP_KEY` | Senha que criptografa os backups. **Guarde fora do Render** (gerenciador de senhas): sem ela o backup não abre. Sem a variável, o envio por e-mail e Google Drive fica bloqueado e o servidor registra `[CRÍTICO]`; só a cópia dentro do banco continua. | **Sim, em produção** |
 | `GDRIVE_CLIENT_ID`, `GDRIVE_CLIENT_SECRET`, `GDRIVE_REFRESH_TOKEN` | Cópia dos backups no Google Drive (gere com `node scripts/google-drive-token.js`) | Opcional |
 | `GDRIVE_FOLDER_ID`, `GDRIVE_KEEP` | Pasta no Drive e quantas cópias manter (padrão 14) | Opcional |
 | `RESEND_API_KEY`, `MAIL_FROM` | E-mails: confirmação, recuperação de senha e backup por e-mail | Recomendada |
@@ -185,3 +185,16 @@ npm test -- aury                  # só os que têm "aury" no nome
 - Partida real de co-op entre dois PCs (os testes cobrem o agente e o driver, não uma partida inteira).
 - Cancelamento da Aury com o Claude de verdade (hoje sem créditos; testado com Gemini e Groq).
 - Atualizar `@anthropic-ai/sdk` (1.8 → 1.14) quando o Claude voltar a ser usado, para testar junto.
+
+---
+
+## Jogos próprios
+
+- Ficam em `public/jogos/<id>.js`, com capa em `public/jogos/capas/<id>.svg` e cadastro em `lib/jogos.js`.
+- Cada jogo chama `Jogo.registrar({ nome, ajuda, modos, recorde, iniciar(j) })`. O objeto `j` (em `base.js`) cuida de teclas, toque, som, tempo e fim de partida, e desliga tudo sozinho.
+- No app eles rodam num quadro isolado, sem acesso à conta. O recorde fica guardado no aparelho da pessoa.
+- Pelo painel ADM dá para ocultar, reordenar ou remover um jogo, como qualquer outro.
+
+## Atualização obrigatória
+
+Quando o servidor sobe com uma versão nova, o app aberto trava com "Atualização obrigatória" e se atualiza sozinho (30 s para quem está em call, que volta para a mesma sala). O aviso com as novidades é fixado por `runUpdate()` no `server.js` e aparece uma vez para cada pessoa.
