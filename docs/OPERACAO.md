@@ -56,11 +56,16 @@ Sem `DATABASE_URL`, tudo fica em `data/nexora.json` (só para testes locais).
 | `RESEND_API_KEY`, `MAIL_FROM` | E-mails: confirmação, recuperação de senha e backup por e-mail | Recomendada |
 | `ANTHROPIC_API_KEY`, `CLAUDE_MODEL`, `GEMINI_API_KEY`, `GROQ_API_KEY` | Provedores da Aury (usa o primeiro que funcionar) | Para a Aury |
 | `AI_FIRST_MS`, `AI_TOTAL_MS` | Tempo máximo até a 1ª palavra (padrão 20 s) e total (120 s) | Opcional |
-| `TURN_URLS`, `TURN_USERNAME`, `TURN_CREDENTIAL` | Voz em 4G e em redes de empresa ou escola | Recomendada |
+| `TURN_URLS`, `TURN_USERNAME`, `TURN_CREDENTIAL` | Voz em 4G e em redes de empresa ou escola. Escolha um servidor em São Paulo | Recomendada |
+| `TURN_SECRET`, `TURN_TTL` | No lugar de usuário e senha fixos: senha temporária por pessoa (coturn com `use-auth-secret`), que vale 12 h por padrão | Opcional |
+| `STUN_URLS` | Troca os servidores STUN padrão | Opcional |
+| `CALL_MODE` | Tipo de ligação das calls. Hoje só existe `malha` (direto entre as pessoas); `sfu` fica reservado | Opcional |
 | `ADMIN_USERS` | ADMs fixos por nome | Opcional |
 | `MEM_LIMIT_MB` | Memória do plano do Render, para o alerta de memória (padrão 512) | Opcional |
 | `DB_LIMIT_GB` | Tamanho do banco, para o alerta de espaço (Neon grátis = 0,5) | Opcional |
-| `YOUTUBE_API_KEY`, `STEAM_API_KEY`, `SPOTIFY_CLIENT_ID` | Busca de músicas, "Jogando X" e Spotify | Opcional |
+| `YOUTUBE_API_KEY` | Buscar música pelo nome. Sem ela, o player avisa e aceita só links | Opcional |
+| `SPOTIFY_CLIENT_ID` | "Conectar minha conta" do Spotify (música inteira para Premium). Sem ela, o player mostra a prévia | Opcional |
+| `STEAM_API_KEY` | "Jogando X" | Opcional |
 
 ---
 
@@ -187,6 +192,19 @@ npm test -- aury                  # só os que têm "aury" no nome
 - Atualizar `@anthropic-ai/sdk` (1.8 → 1.14) quando o Claude voltar a ser usado, para testar junto.
 
 ---
+
+## Música da call
+
+- A fila mora no servidor (`lib/musica.js`). O app só envia pedidos (`music:add`, `music:op`) e recebe o estado pronto, com número de versão. Pedidos simultâneos são aplicados um a um, na ordem de chegada.
+- Pedidos que dependem da faixa atual (pular, pausar, terminou) levam o id dela em `from`. Se a música já mudou, o pedido é ignorado: três pessoas tocando em "próxima" juntas pulam uma vez só.
+- YouTube e Spotify são dois motores com a mesma interface (`ytEngine`, `spEngine` no `app.js`). Para outra fonte, crie um motor e aceite a referência em `parse()`.
+- Playlists ficam em `server.playlists`: até 15 por servidor, com 60 músicas cada. Entram no backup.
+
+## Transmissão de tela
+
+- `public/midia.js` tem as decisões: ordem dos codecs, atraso do vídeo para quem assiste, quadros por segundo conforme o movimento e camadas para o futuro SFU.
+- `lib/ice.js` cuida dos servidores STUN e TURN.
+- A tela fala só com a fachada `Rede` (`app.js`). Para usar um SFU, registre outro transporte em `REDES`.
 
 ## Jogos próprios
 

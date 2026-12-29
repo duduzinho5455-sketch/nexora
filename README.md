@@ -31,7 +31,7 @@ Abrir o `public/index.html` direto ativa o **modo local**: tudo fica salvo só n
 | `DATABASE_URL` | PostgreSQL (o Render preenche sozinho) |
 | `PORT` | Porta (o Render preenche sozinho) |
 | `DATA_DIR` | Pasta do `nexora.json` quando não há PostgreSQL |
-| `TURN_URL`, `TURN_USER`, `TURN_PASS` | Servidor TURN, para voz entre redes restritas (4G, empresas) |
+| `TURN_URLS`, `TURN_USERNAME`, `TURN_CREDENTIAL` | Servidor TURN, para voz entre redes restritas (4G, empresas) |
 | `STEAM_API_KEY` | "Jogando agora" automático pela Steam (chave grátis em https://steamcommunity.com/dev/apikey) |
 | `ADMIN_USERS` | Nomes de usuário dos ADMs, separados por vírgula (ex.: `laura,pedro`). **Crie a conta antes** de pôr o nome aqui. |
 | `RESEND_API_KEY` | Chave do Resend (resend.com) para enviar os códigos de verificação e de "esqueci a senha" |

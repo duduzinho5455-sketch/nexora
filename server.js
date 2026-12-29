@@ -30,17 +30,7 @@ const MAX_MEMBERS = 1000;
 const SESSION_IDLE = 60 * 24 * 3600e3, SESSION_MAX = 365 * 24 * 3600e3;
 const sessionAlive = s => { const now = Date.now(); return !!s && now - (s.last || s.created || 0) < SESSION_IDLE && now - (s.created || 0) < SESSION_MAX; };
 
-const ICE_SERVERS = [{ urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302", "stun:stun.cloudflare.com:3478"] }];
-// TURN: retransmite a voz quando as duas pessoas não conseguem se ligar direto (4G, Wi-Fi de empresa/escola)
-// Configure no Render: TURN_URLS (separados por vírgula), TURN_USERNAME e TURN_CREDENTIAL
-if (process.env.TURN_URLS) ICE_SERVERS.push({ urls: process.env.TURN_URLS.split(",").map(x => x.trim()).filter(Boolean), username: process.env.TURN_USERNAME || "", credential: process.env.TURN_CREDENTIAL || "" });
-if (process.env.TURN_URL) {
-  ICE_SERVERS.push({
-    urls: process.env.TURN_URL.split(",").map(s => s.trim()).filter(Boolean),
-    username: process.env.TURN_USER || "",
-    credential: process.env.TURN_PASS || ""
-  });
-}
+const ICE = require("./lib/ice").createIce();      // STUN/TURN e modo da call
 
 /* ------------------------------------------------------------------ */
 /* Persistência: PostgreSQL quando DATABASE_URL existe (Render),        */
@@ -1581,7 +1571,7 @@ setInterval(pollSteam, 60000).unref();
 // na sala; se voltar nesse tempo, retoma a MESMA chamada sem desligar.
 const VOICE_GRACE = 60000;
 /* Versão do app: muda a cada atualização do site. O app compara e se atualiza sozinho. */
-const APP_VER = (() => { try { return crypto.createHash("sha1").update(fs.readFileSync(path.join(__dirname, "public", "app.js"))).update(fs.readFileSync(path.join(__dirname, "public", "style.css"))).digest("hex").slice(0, 10); } catch { return String(Date.now()); } })();
+const APP_VER = (() => { try { const h = crypto.createHash("sha1"); for (const f of ["app.js", "midia.js", "style.css"]) h.update(fs.readFileSync(path.join(__dirname, "public", f))); return h.digest("hex").slice(0, 10); } catch { return String(Date.now()); } })();
 const NEWS_OLD = `🚀 A Auryx Nexos foi atualizada!
 
 Novidades: cargos e permissões nos servidores, bot de música que toca a música inteira, voz mais confiável, transmissão de tela melhor (principalmente no celular), configurações reorganizadas e VIP renovado.
@@ -1647,7 +1637,6 @@ function vipSweep() {
 /* Bot de música: busca pelo nome (YouTube Data API oficial) e converte link do Spotify na mesma música */
 const YT_KEY = process.env.YOUTUBE_API_KEY || "";
 const musicCache = new Map();          // busca -> resultados (economiza a cota diária do YouTube)
-const ytTitleCache = new Map();        // id do vídeo -> título
 const htmlDecode = s => String(s || "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
 async function ytSearch(q) {
   const key = q.toLowerCase();
@@ -1658,7 +1647,7 @@ async function ytSearch(q) {
   if (!r.ok) throw new Error(r.status === 403 ? "A cota diária de buscas do YouTube acabou. Cole o link do vídeo ou tente amanhã." : "A busca do YouTube falhou agora. Tente de novo.");
   const j = await r.json();
   const items = (j.items || []).filter(x => x.id && x.id.videoId).map(x => ({ id: x.id.videoId, title: htmlDecode(x.snippet.title), channel: htmlDecode(x.snippet.channelTitle), thumb: (x.snippet.thumbnails && (x.snippet.thumbnails.medium || x.snippet.thumbnails.default) || {}).url || "" }));
-  for (const it of items) ytTitleCache.set(it.id, it.title);
+  for (const it of items) trackInfo.set(it.id, { title: it.title, img: "" });
   musicCache.set(key, { at: Date.now(), items });
   if (musicCache.size > 500) musicCache.delete(musicCache.keys().next().value);
   return items;
@@ -1670,15 +1659,6 @@ async function spotifyTitle(link) {
   if (!r || !r.ok) return "";
   const j = await r.json().catch(() => ({}));
   return htmlDecode(j.title || "");
-}
-async function ytTitle(id) {
-  if (ytTitleCache.has(id)) return ytTitleCache.get(id);
-  const r = await fetch("https://www.youtube.com/oembed?format=json&url=" + encodeURIComponent("https://www.youtube.com/watch?v=" + id), { signal: AbortSignal.timeout(6000) }).catch(() => null);
-  const j = r && r.ok ? await r.json().catch(() => null) : null;
-  const t = j ? htmlDecode(j.title) : "";
-  ytTitleCache.set(id, t);
-  if (ytTitleCache.size > 2000) ytTitleCache.delete(ytTitleCache.keys().next().value);
-  return t;
 }
 const sockAlias = new Map();   // socket antigo -> socket novo (para os sinais de quem ainda usa o id antigo)
 function holdVoice(sock) {
@@ -1698,7 +1678,7 @@ function leaveVoice(sock) {
   vTo(v.sid).emit("voice:leave", { sock, userId: v.uid, channelId: v.cid, serverId: v.sid });
   if (db.dms && db.dms[v.sid] && ![...voice.values()].some(x => x.cid === v.cid)) vTo(v.sid).emit("call:end", { channelId: v.cid });
   if (![...voice.values()].some(x => x.cid === v.cid) && acts.has(v.cid)) {
-    acts.delete(v.cid);
+    endAct(v.cid);
     vTo(v.sid).emit("act:sum", { channelId: v.cid, type: null });
   } else {
     // quem jogava a velha saiu da call: libera o lugar para outra pessoa
@@ -1709,21 +1689,43 @@ function leaveVoice(sock) {
 }
 /* Atividades da call: um estado por sala de voz, guardado só na memória */
 const acts = new Map(); // channelId -> { type, state, by, strokes }
-const ACT_TYPES = ["yt", "sp", "board", "ttt"];
+const ACT_TYPES = ["music", "board", "ttt"];
 const TTT = require("./lib/velha");
 const JOGOS = require("./lib/jogos");
-// Estado da música enviado pelo cliente: só passam os campos conhecidos, no formato certo
-const YT_ID = /^[A-Za-z0-9_-]{11}$/, SP_URI = /^spotify:(track|album|playlist|episode|show|artist):[A-Za-z0-9]{10,40}$/;
-function cleanMusic(type, s) {
-  const [k, re] = type === "yt" ? ["vid", YT_ID] : ["uri", SP_URI];
-  const good = v => typeof v === "string" && re.test(v);
-  const pos = Number(s.pos);
-  return {
-    [k]: good(s[k]) ? s[k] : "", playing: !!s.playing && good(s[k]), pos: Number.isFinite(pos) ? Math.max(0, Math.min(864e3, pos)) : 0,
-    at: Date.now(), queue: (Array.isArray(s.queue) ? s.queue : []).filter(good).slice(0, 50)   // "at" = relógio do servidor, para sincronizar
-  };
+const MUS = require("./lib/musica");
+/* Fim da faixa: com a duração conhecida, é o servidor que passa para a próxima — não depende do aparelho de ninguém. */
+const musicTimers = new Map();               // canal -> timer
+function setMusic(cid, a, state) {
+  a.state = state;
+  clearTimeout(musicTimers.get(cid)); musicTimers.delete(cid);
+  const left = MUS.remaining(state, Date.now());
+  if (left) musicTimers.set(cid, setTimeout(() => {
+    const cur = acts.get(cid);
+    if (cur !== a || !cur.state.now || cur.state.now.id !== state.now.id) return;
+    setMusic(cid, a, MUS.apply(a.state, "", { op: "skip", from: a.state.now.id }, { t: Date.now(), people: 1 }).state);
+  }, Math.min(left + 1200, 2 ** 31 - 1)));        // folga para quem está um pouco atrasado ouvir o fim
+  io.to("v:" + cid).emit("act", actView(cid, a));
 }
-const actView = (cid, a) => (a ? { channelId: cid, type: a.type, state: a.state, by: a.by, strokes: a.type === "board" ? a.strokes : undefined } : { channelId: cid, type: null });
+function endAct(cid) { acts.delete(cid); clearTimeout(musicTimers.get(cid)); musicTimers.delete(cid); }
+// título e capa vêm do YouTube/Spotify (oEmbed), nunca do que o cliente escreveu
+const trackInfo = new Map();                 // ref -> { title, img }
+async function describeTrack(cid, a, tr) {
+  let info = trackInfo.get(tr.ref);
+  if (!info) {
+    const url = tr.source === "youtube"
+      ? "https://www.youtube.com/oembed?format=json&url=" + encodeURIComponent("https://www.youtube.com/watch?v=" + tr.ref)
+      : "https://open.spotify.com/oembed?url=" + encodeURIComponent("https://open.spotify.com/" + tr.ref.split(":").slice(1).join("/"));
+    const r = await fetch(url, { signal: AbortSignal.timeout(6000) }).catch(() => null), j = r && r.ok ? await r.json().catch(() => null) : null;
+    if (!j) return;
+    info = { title: htmlDecode(j.title || ""), img: tr.source === "spotify" ? String(j.thumbnail_url || "") : "" };
+    trackInfo.set(tr.ref, info);
+    if (trackInfo.size > 2000) trackInfo.delete(trackInfo.keys().next().value);
+  }
+  if (acts.get(cid) !== a) return;
+  a.state = MUS.describe(a.state, tr.id, info);
+  io.to("v:" + cid).emit("act", actView(cid, a));
+}
+const actView = (cid, a) => (a ? { channelId: cid, type: a.type, state: a.type === "music" ? MUS.view(a.state) : a.state, by: a.by, strokes: a.type === "board" ? a.strokes : undefined } : { channelId: cid, type: null });
 function systemMsg(s, userId, kind) {
   const ch = s.channels.find(c => c.type === "text");
   if (!ch) return;
@@ -1962,6 +1964,7 @@ io.on("connection", socket => {
     for (const d of dms) for (const id of d.members) addU(id);
     const ids = new Set([...mine.map(s => s.id), ...dms.map(d => d.id)]);
     socket.emit("ready", {
+      musicSearch: !!YT_KEY,                              // busca de música pelo nome (YOUTUBE_API_KEY)
       spotifyId: process.env.SPOTIFY_CLIENT_ID || "",   // app do Spotify Developer (login com a conta, música inteira e volume)
       me: meView(me()),
       servers: mine.map(serverView),
@@ -1972,7 +1975,7 @@ io.on("connection", socket => {
       acts: [...acts].filter(([cid]) => ids.has(chanIndex.get(cid))).map(([cid, a]) => ({ channelId: cid, type: a.type })),
       now: Date.now(),
       voice: [...voice].filter(([, v]) => ids.has(v.sid)).map(([k, v]) => vView(k, v)),
-      iceServers: ICE_SERVERS,
+      iceServers: ICE.serversFor(uid), callMode: ICE.mode,
       limits: { voice: VOICE_LIMIT, msg: MSG_MAX[rankOf(me())] },
       ver: APP_VER,
       announce: db.settings.announce || null,
@@ -3031,7 +3034,7 @@ io.on("connection", socket => {
       revenueMonth: paid.filter(o => (o.decided || o.updated) >= monthStart.getTime()).reduce((a, o) => a + o.amount, 0), revenueTotal: paid.reduce((a, o) => a + o.amount, 0), paidCount: paid.length,
       mailDiag: { on: MAIL_ON, from: MAIL_FROM, testSender: MAIL_TEST_SENDER, lastOk: mailState.lastOk, lastErr: mailState.lastErr },
       health: healthView(), reportsOpen: Object.values(db.reports || {}).filter(x => x.status === "open").length,
-      ai: AI.configured(), aiName: AI.provider(), aiStatus: AI.status(), mail: MAIL_ON, turn: !!process.env.TURN_URLS, db: pg ? "PostgreSQL" : "arquivo", lastBackup: bl[0] ? bl[0].at : 0,
+      ai: AI.configured(), aiName: AI.provider(), aiStatus: AI.status(), mail: MAIL_ON, turn: ICE.hasTurn, db: pg ? "PostgreSQL" : "arquivo", lastBackup: bl[0] ? bl[0].at : 0,
       uptime: Math.round(process.uptime()), mem: Math.round(process.memoryUsage().rss / 1048576),
       // tempo real
       sockets: io.engine.clientsCount, msgsMin: msgClock.filter(t => t > now - 60e3).length, msgsHour: msgClock.filter(t => t > now - 3600e3).length,
@@ -3410,7 +3413,7 @@ io.on("connection", socket => {
         pushTo(m, { title: `📞 ${u.username} está te ligando`, body: dm.group ? `Call no grupo ${dm.name || ""}`.trim() : "Toque para atender", url: "/?atender=" + dm.id, tag: "call:" + dm.id });
       }
     }
-    return { peers: peers.map(([k, v]) => vView(k, v)), iceServers: ICE_SERVERS, act: actView(c.id, acts.get(c.id)), now: Date.now() };
+    return { peers: peers.map(([k, v]) => vView(k, v)), iceServers: ICE.serversFor(uid), act: actView(c.id, acts.get(c.id)), now: Date.now() };
   });
 
   /* ---------- atividades, sons e reações na call ---------- */
@@ -3427,22 +3430,16 @@ io.on("connection", socket => {
       if (!from) fail("Não consegui ler esse link do Spotify. Tente digitar o nome da música.");
       q = from;
     }
-    if (!YT_KEY) fail("A busca por nome ainda não foi ligada pela equipe (falta a chave do YouTube). Por enquanto, cole o link do vídeo do YouTube.");
+    if (!YT_KEY) fail("A busca por nome ainda não está ligada. Cole o link da música do YouTube ou do Spotify.");
     try { return { results: await ytSearch(q), from }; }
     catch (e) { fail(e.message || "A busca falhou."); }
-  });
-  on("music:titles", async ({ ids }) => {
-    const list = Array.isArray(ids) ? ids.filter(x => typeof x === "string" && /^[A-Za-z0-9_-]{11}$/.test(x)).slice(0, 25) : [];
-    const out = {};
-    await Promise.all(list.map(async id => { out[id] = await ytTitle(id).catch(() => ""); }));
-    return { titles: out };
   });
   on("act:start", ({ type }) => {
     const v = myVoice();
     if (!ACT_TYPES.includes(type)) fail("Atividade inválida.");
-    const state = type === "yt" ? { vid: "", title: "", playing: false, pos: 0, at: Date.now(), queue: [] }
-      : type === "sp" ? { uri: "", playing: false, pos: 0, at: Date.now(), queue: [] }
-      : type === "ttt" ? TTT.create() : {};
+    if (type === "music" && acts.has(v.cid) && acts.get(v.cid).type === "music") return;      // já está aberta: não zera a fila de ninguém
+    const state = type === "music" ? MUS.create() : type === "ttt" ? TTT.create() : {};
+    endAct(v.cid);
     const a = { type, state, by: uid, strokes: [] };
     acts.set(v.cid, a);
     io.to("v:" + v.cid).emit("act", actView(v.cid, a));
@@ -3450,16 +3447,60 @@ io.on("connection", socket => {
   });
   on("act:stop", () => {
     const v = myVoice();
-    acts.delete(v.cid);
+    endAct(v.cid);
     io.to("v:" + v.cid).emit("act", actView(v.cid, null));
     vTo(v.sid).emit("act:sum", { channelId: v.cid, type: null });
   });
-  on("act:state", ({ state }) => {
-    const v = myVoice(), a = acts.get(v.cid);
-    if (!a || !state || typeof state !== "object") fail("Nenhuma atividade aberta.");
-    if (a.type !== "yt" && a.type !== "sp") fail("Atualize a página para continuar jogando.");   // velha: act:ttt · lousa: act:ev
-    a.state = cleanMusic(a.type, state);
-    io.to("v:" + v.cid).emit("act", actView(v.cid, a));
+  /* --- música: fila única (YouTube e Spotify) mandada pelo servidor --- */
+  const musicOps = mk(30, 5000), musicAdds = mk(15, 10000);
+  const myMusic = () => { const v = myVoice(), a = acts.get(v.cid); if (!a || a.type !== "music") fail("A música não está aberta nesta call."); return { v, a }; };
+  const newTrack = (p, title) => { const known = trackInfo.get(p.ref) || {}; return { id: newId(), source: p.source, ref: p.ref, title: known.title || title || "", img: known.img || "", by: uid }; };
+  const musicApply = (v, a, msg) => {
+    const room = [...voice.values()].filter(x => x.cid === v.cid).map(x => x.uid).sort();
+    const r = MUS.apply(a.state, uid, msg, { t: Date.now(), people: room.length, leader: room[0] === uid });
+    if (r.error) fail(r.error);
+    if (r.skipped !== undefined) io.to("v:" + v.cid).emit("music:skipped", { title: r.skipped });
+    if (r.state.rev !== a.state.rev) setMusic(v.cid, a, r.state); else a.state = r.state;
+    for (const tr of msg.tracks || []) if (!tr.title) describeTrack(v.cid, a, tr).catch(() => {});
+  };
+  on("music:add", ({ ref, swap }) => {
+    const { v, a } = myMusic(), p = MUS.parse(ref);
+    if (!p) fail("Cole um link do YouTube ou do Spotify.");
+    if (!musicAdds()) fail("Calma! Espere uns segundos para adicionar mais.");
+    const waiting = !!a.state.now;
+    musicApply(v, a, { op: swap ? "swap" : "enqueue", from: typeof swap === "string" ? swap : undefined, tracks: [newTrack(p)] });
+    return { queued: waiting && !swap };
+  });
+  on("music:op", ({ op, from, id, to, pos, dur }) => {
+    const { v, a } = myMusic();
+    if (!["remove", "reorder", "jump", "clear", "skip", "ended", "dur", "fail", "play", "pause", "seek"].includes(op)) fail("Pedido inválido.");
+    if (!musicOps()) return;
+    musicApply(v, a, { op, from, id, to, pos, dur });
+  });
+  /* --- playlists do servidor --- */
+  const listsHere = () => {
+    const v = myVoice(), srv = db.servers[v.sid];
+    if (!srv) fail("Playlists ficam nos servidores. Numa call privada, use a fila.");
+    return { v, srv, manager: hasPerm(srv, uid, "channels") };
+  };
+  const listsChanged = v => io.to("v:" + v.cid).emit("playlist:changed", {});
+  on("playlist:list", () => { const { srv, manager } = listsHere(); return { lists: MUS.lists(srv).map(p => MUS.listView(p, uid, manager)), max: MUS.MAX_LISTS, tracks: MUS.MAX_TRACKS }; });
+  const playlistDo = (fn, arg, action) => {
+    const { v, srv, manager } = listsHere(), r = fn(srv, { ...arg, uid, manager, newId: newId(), t: Date.now() });
+    if (r.error) fail(r.error);
+    save(); listsChanged(v);
+    return { list: MUS.listView(r.list, uid, manager), action };
+  };
+  on("playlist:save", ({ name, id }) => playlistDo(MUS.saveList, { name, id: typeof id === "string" ? id : "", state: myMusic().a.state }, "saved"));
+  on("playlist:rename", ({ id, name }) => playlistDo(MUS.renameList, { id, name }, "renamed"));
+  on("playlist:delete", ({ id }) => playlistDo(MUS.deleteList, { id }, "deleted"));
+  on("playlist:load", ({ id, replace }) => {
+    const { srv } = listsHere(), { v, a } = myMusic(), p = MUS.lists(srv).find(x => x.id === id);
+    if (!p) fail("Playlist não encontrada.");
+    if (!musicAdds()) fail("Calma! Espere uns segundos.");
+    const tracks = p.t.map(MUS.unpack).filter(Boolean).map(x => newTrack(x, x.title));
+    musicApply(v, a, { op: replace ? "replace" : "enqueue", tracks });
+    return { count: tracks.length };
   });
   on("act:ttt", msg => {
     const v = myVoice(), a = acts.get(v.cid);
@@ -3520,7 +3561,7 @@ io.on("connection", socket => {
     vTo(v.sid).emit("voice:resock", { old: oldSock, sock: socket.id, userId: uid, channelId: v.cid });
     vTo(v.sid).emit("voice:state", vView(socket.id, v));
     const peers = [...voice].filter(([k, x]) => x.cid === v.cid && k !== socket.id).map(([k, x]) => vView(k, x));
-    return { peers, act: actView(v.cid, acts.get(v.cid)), now: Date.now() };
+    return { peers, iceServers: ICE.serversFor(uid), act: actView(v.cid, acts.get(v.cid)), now: Date.now() };
   });
 
   socket.on("voice:signal", msg => {
@@ -3607,31 +3648,40 @@ function runMigrations() {
 
 /* Atualização de dezembro/2026: põe os jogos novos no catálogo e fixa o aviso (cada pessoa vê uma vez, ao abrir).
    A versão nova do site é obrigatória e entra sozinha: veja forceUpdate() no app.js. */
-const UPDATE_ID = "2026-12-jogos-e-calls";
+const GAMES_ID = "2026-12-jogos-e-calls", UPDATE_ID = "2026-12-musica-e-tela";
 const UPDATE_ANNOUNCE = {
   title: "A Auryx foi atualizada",
   text: `Você já está na versão nova. O que mudou:
 
-🎮 Dez jogos novos na aba Jogos: Damas, Quatro em Linha, Cobra Neon, Sudoku, Palavra Secreta e mais. Abrem na hora, no PC e no celular.
+🎵 Música na call num lugar só: YouTube e Spotify na mesma fila, que toca igual para todo mundo. Dá para arrastar, pular e tirar músicas.
 
-🎧 Calls mais firmes: se a internet cair ou o servidor reiniciar, você volta para a call sozinho, com a câmera e a tela que estavam ligadas.
+💾 Playlists do servidor: monte a fila, salve com um nome e toque de novo outro dia.
 
-🎙️ Se o microfone parar ou você trocar de fone, a Auryx tenta religar sozinha e avisa quando ninguém está te ouvindo.
+🖥️ Transmissão de tela: o modo Automático deixa o texto nítido quando a tela está parada e a imagem fluida quando tem movimento. Se a internet trocar no meio da call, ela tenta voltar sozinha.
 
-🔐 Login mais protegido: ninguém consegue mais trancar a sua conta errando a senha de propósito.
+🎮 Dez jogos novos na aba Jogos: Damas, Quatro em Linha, Cobra Neon, Sudoku, Palavra Secreta e mais.
 
-🎨 Visual novo no app, no login e no site. No celular, os atalhos agora ficam embaixo.
+🎧 Se a internet cair ou o servidor reiniciar, você volta para a call sozinho, com a câmera e a tela que estavam ligadas.
+
+🔐 Login mais protegido e visual novo no app e no site.
 
 Usa o app de Windows? Baixe a versão nova em auryxnexos.com.br/site para o avatar aparecer na sobreposição dos jogos.`
 };
 function runUpdate() {
   if (db.migrations.includes(UPDATE_ID)) return;
-  const n = JOGOS.acrescentar(db.games);
-  const b9 = db.games.find(g => g.id === "bunker9");
-  if (b9) { b9.players = b9.players || "on"; b9.img = b9.img || "/jogos/capas/bunker9.svg"; }
-  db.settings.announce = { id: UPDATE_ID, ...UPDATE_ANNOUNCE, by: "Equipe Auryx", at: Date.now() };
+  const cur = db.settings.announce;
+  let reason = "Atualização de dezembro: música unificada, playlists e transmissão";
+  if (!db.migrations.includes(GAMES_ID)) {
+    const n = JOGOS.acrescentar(db.games);
+    const b9 = db.games.find(g => g.id === "bunker9");
+    if (b9) { b9.players = b9.players || "on"; b9.img = b9.img || "/jogos/capas/bunker9.svg"; }
+    db.migrations.push(GAMES_ID);
+    reason += `, ${n} jogos novos no catálogo`;
+  }
+  // não passa por cima de um aviso que um ADM tenha escrito
+  if (!cur || cur.id === GAMES_ID || db.migrations.at(-1) === GAMES_ID) db.settings.announce = { id: UPDATE_ID, ...UPDATE_ANNOUNCE, by: "Equipe Auryx", at: Date.now() };
   db.migrations.push(UPDATE_ID);
-  db.audit.push({ at: Date.now(), admin: "", action: "migration", target: "", details: { reason: `Atualização de dezembro: ${n} jogos novos no catálogo e aviso fixado` } });
+  db.audit.push({ at: Date.now(), admin: "", action: "migration", target: "", details: { reason } });
   save();
 }
 

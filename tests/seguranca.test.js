@@ -119,11 +119,8 @@ const ask = (s, ev, d) => new Promise(r => s.timeout(15000).emit(ev, d || {}, (e
     ok(cheat.error && fim.win === "X" && fim.score.X === 1 && !JSON.stringify(B.acts).includes("<img"), "partida completa, com trapaça barrada e nada de HTML no estado");
     await ask(A, "voice:leave"); await sleep(150);
     ok(B.acts.at(-1).state.x === "" && B.acts.at(-1).state.o === "u_bia", "sair da call libera o lugar");
-    await ask(B, "act:start", { type: "yt" });
-    await ask(B, "act:state", { state: { vid: '"><script>', queue: ["dQw4w9WgXcQ", "<b>", 7], pos: "abc", playing: true, extra: "x" } });
-    await sleep(100);
-    const mus = B.acts.at(-1).state;
-    ok(mus.vid === "" && mus.queue.length === 1 && mus.pos === 0 && !("extra" in mus), "música: só passam ids e números válidos");
+    await ask(B, "act:start", { type: "music" });
+    ok(!!(await ask(B, "music:add", { ref: '"><script>' })).error && !!(await ask(B, "act:start", { type: "yt" })).error, "música: só passam ids válidos");
 
     console.log("6) Backup em produção sem BACKUP_KEY");
     ok(/\[CRÍTICO\].*BACKUP_KEY/.test(out), "o servidor avisa ao ligar");

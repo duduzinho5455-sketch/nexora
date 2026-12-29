@@ -27,7 +27,7 @@ const requestAnimationFrame = () => 0;
 const setTimeout = () => 0, clearTimeout = () => {}, setInterval = () => 1, clearInterval = () => {};
 const renderCtrlBar = () => {};
 const modal = () => {};
-const sfx = () => {}, schedule = () => {}, openChannel = () => {};
+const sfx = () => {}, schedule = () => {}, openChannel = () => {}, mediaTick = () => {};
 const $ = () => null, $$ = () => [];
 const document = { pointerLockElement: null };
 `;

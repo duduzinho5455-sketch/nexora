@@ -9,6 +9,15 @@
 /* ------------------------------------------------------------------ */
 /* Utilidades                                                          */
 /* ------------------------------------------------------------------ */
+const MD = window.AuryxMidia;                       // regras de mídia (midia.js): codecs, buffer, quadros por segundo
+if (!MD) {
+  // a cópia guardada misturou o app novo com a página antiga: limpa e recarrega (uma vez)
+  const again = () => location.reload();
+  try { if (sessionStorage.getItem("nx:semMidia")) return; sessionStorage.setItem("nx:semMidia", "1"); } catch { return; }
+  if (window.caches) caches.keys().then(ks => Promise.all(ks.map(k => caches.delete(k)))).then(again, again); else again();
+  return;
+}
+try { sessionStorage.removeItem("nx:semMidia"); } catch {}
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
 const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
@@ -136,7 +145,7 @@ const TEMPLATES = {
 const DEFAULTS = {
   theme: "dark", accent: "#7c5cff", reduceMotion: false, sounds: true, notify: false,
   noise: true, nsMode: "ai", nsGate: true, echo: true, agc: true, inputId: "", outputId: "", sensitivity: 0.06,
-  shareQuality: "1080", shareMode: "detail", shareAudio: true, overlay: true, overlayPos: "tl"
+  shareQuality: "1080", shareMode: "auto", shareV: 0, shareAudio: true, overlay: true, overlayPos: "tl"
 };
 const S = {
   token: store.get("token", null), socket: null, me: null, ice: [],
@@ -154,6 +163,7 @@ const S = {
   orders: new Map(), tickets: new Map(), plans: [], adminTab: "dash", adminFilter: "open",
   acts: new Map(), clockOff: 0
 };
+if (!S.settings.shareV) { S.settings.shareMode = "auto"; S.settings.shareV = 1; }   // o modo automático passa a ser o padrão de todos
 const V = {
   channelId: null, serverId: null, joining: false,
   mic: null, screen: null, screenCfg: null, cam: null,
@@ -522,7 +532,7 @@ function drawSide() {
     const people = [...S.voice.values()].filter(v => v.channelId === c.id).sort((a, b) => a.at - b.at);
     const live = people.some(p => p.screen);
     const act = S.acts.get(c.id);
-    return `<div class="ch${S.view === "stage" && c.id === S.channelId ? " on" : ""}${live ? " live" : ""}" data-act="open-ch" data-id="${c.id}" role="button" tabindex="0">${chIcon(c, "volume")}<span class="ch-name">${esc(c.name)}</span>${act ? `<span class="act-dot" data-tip="${esc(ACT_NAMES[act] || "Atividade")}">${ic({ yt: "music", sp: "headphones", board: "brush", ttt: "grid3" }[act] || "rocket", "xs")}</span>` : ""}${people.length ? `<span class="count">${people.length}/${S.voiceLimit}</span>` : ""}${tools(c.id)}</div>${people.length ? `<div class="vc-users">${people.map(vcUser).join("")}</div>` : ""}`;
+    return `<div class="ch${S.view === "stage" && c.id === S.channelId ? " on" : ""}${live ? " live" : ""}" data-act="open-ch" data-id="${c.id}" role="button" tabindex="0">${chIcon(c, "volume")}<span class="ch-name">${esc(c.name)}</span>${act ? `<span class="act-dot" data-tip="${esc(ACT_NAMES[act] || "Atividade")}">${ic({ music: "music", board: "brush", ttt: "grid3" }[act] || "rocket", "xs")}</span>` : ""}${people.length ? `<span class="count">${people.length}/${S.voiceLimit}</span>` : ""}${tools(c.id)}</div>${people.length ? `<div class="vc-users">${people.map(vcUser).join("")}</div>` : ""}`;
   };
   const row = c => (c.type === "voice" ? voiceRow(c) : textRow(c));
   // canais sem categoria ficam nos grupos padrão; as categorias criadas pelo dono vêm depois, na ordem dos canais
@@ -2994,6 +3004,8 @@ function connect() {
   });
   sock.on("act", onAct);
   sock.on("act:sum", ({ channelId, type }) => { if (type) S.acts.set(channelId, type); else S.acts.delete(channelId); schedule("side"); });
+  sock.on("music:skipped", ({ title }) => toast(`"${title || "Essa faixa"}" não pode tocar aqui. Fui para a próxima.`, "warn", 5000));
+  sock.on("playlist:changed", () => { if (V.actEl && V.actEl._lists) V.actEl._lists(); });
   sock.on("act:ev", ev => { if (V.actEl && V.actEl._onEv) V.actEl._onEv(ev); });
   sock.on("call:fx", onCallFx);
   sock.on("plan:notice", ({ kind, tier, until }) => {
@@ -3017,7 +3029,11 @@ async function resumeVoice(cid) {
   if (r.error) { await rejoinVoice(cid); return; }
   V.mySock = S.socket.id;
   if (r.now) S.clockOff = r.now - Date.now();
-  for (const p of V.peers.values()) p.polite = S.socket.id < p.sock;
+  S.ice = r.iceServers || S.ice;
+  for (const p of V.peers.values()) {
+    p.polite = S.socket.id < p.sock;
+    try { p.pc.setConfiguration({ ...p.pc.getConfiguration(), iceServers: S.ice }); } catch {}     // a senha do TURN pode ter vencido
+  }
   for (const p of [...V.peers.values()]) if (!r.peers.some(x => x.sock === p.sock)) closePeer(p);
   for (const pv of r.peers) {
     const p = V.peers.get(pv.sock);
@@ -3025,6 +3041,7 @@ async function resumeVoice(cid) {
     if (!p || p.pc.connectionState === "closed" || p.pc.connectionState === "failed") createPeer(pv.sock, pv.userId, true);
     else resync(p);
   }
+  if (V.netChanged) { V.netChanged = false; onNetChange(); }
   if (r.act) { V.act = r.act.type ? r.act : null; if (!V.act) destroyAct(); }
   callBackground(true);
   renderAll();
@@ -3126,12 +3143,14 @@ function showNews() {
 function onReady(d) {
   checkVersion(d.ver);
   S.spotifyId = d.spotifyId || "";
+  S.musicSearch = !!d.musicSearch;
   const rejoin = V.channelId;
   S.me = d.me;
   S.users = new Map(d.users.map(u => [u.id, u]));
   S.servers = new Map(d.servers.map(s => [s.id, s]));
   S.voice = new Map(d.voice.map(v => [v.userId, v]));
   S.ice = d.iceServers || [];
+  S.callMode = d.callMode || "malha";
   S.voiceLimit = (d.limits && d.limits.voice) || 12;
   S.friends = new Map(Object.entries(d.friends || {}));
   S.dms = new Map((d.dms || []).map(x => [x.id, x]));
@@ -3270,7 +3289,7 @@ const pcSig = (p, data) => sig(p.sock, { ...data, sid: p.sid, rid: p.rid });
 const sendDesc = p => { if (p.pc.localDescription) pcSig(p, { desc: p.pc.localDescription, voice: p.voiceId }); };
 const sendWatch = p => {
   const conn = navigator.connection || {};
-  sig(p.sock, { watch: true, dev: { w: Math.round(screen.width * (devicePixelRatio || 1)), h: Math.round(screen.height * (devicePixelRatio || 1)), mobile: matchMedia("(pointer: coarse)").matches || !!ANDROID, slow: /(^|-)2g|3g/.test(conn.effectiveType || "") || !!conn.saveData } });
+  sig(p.sock, { watch: true, dev: { w: Math.round(screen.width * (devicePixelRatio || 1)), h: Math.round(screen.height * (devicePixelRatio || 1)), dec: V.decCaps, mobile: matchMedia("(pointer: coarse)").matches || !!ANDROID, slow: /(^|-)2g|3g/.test(conn.effectiveType || "") || !!conn.saveData } });
 };
 
 // Supressão de ruído: "ai" (RNNoise + portão inteligente), "browser" (a do navegador) ou "off"
@@ -3390,6 +3409,8 @@ async function joinVoice(cid) {
     for (const p of r.peers) createPeer(p.sock, p.userId, true);
     if (!V.loop) V.loop = setInterval(meterTick, 90);
     if (!V.statsTimer) V.statsTimer = setInterval(statsTick, 2000);
+    if (!V.midiaTimer) V.midiaTimer = setInterval(mediaTick, 1000);
+    if (!V.decCaps) MD.probe("dec", QUALITY["1080"]).then(d => { V.decCaps = d; }).catch(() => {});
     sfx("join");
     V.mySock = S.socket.id;
     callBackground(true);
@@ -3423,6 +3444,7 @@ function teardownVoice(silent, keepMic) {
   for (const uid of [...V.speaking]) setSpeaking(uid, false);
   clearInterval(V.loop); V.loop = null;
   clearInterval(V.statsTimer); V.statsTimer = null;
+  clearInterval(V.midiaTimer); V.midiaTimer = null;
   if (!keepMic && V.mic) { stopMic(V.mic); V.mic = null; }
   if (!keepMic) unwatchMic();
   if (!keepMic && V.ctx && V.ctx.state === "running") V.ctx.suspend();
@@ -3470,9 +3492,15 @@ function addBaseTracks(p) {
   if (p.tracksAdded) return;
   p.tracksAdded = true;
   const t = V.mic && V.mic.getAudioTracks()[0];
-  if (t) { p.senders.mic = p.pc.addTrack(t, V.mic); p.voiceId = V.mic.id; voicePriority(p.senders.mic); }
+  if (t) addMicTo(p, t, V.mic);
   else if (!p.pc.getTransceivers().some(x => x.receiver.track.kind === "audio")) p.pc.addTransceiver("audio", { direction: "recvonly" });
   if (V.cam) addCamTo(p);
+}
+function addMicTo(p, track, stream) {
+  p.senders.mic = p.pc.addTrack(track, stream);
+  p.voiceId = stream.id;
+  voiceCodec(p);
+  voicePriority(p.senders.mic);
 }
 // a voz tem prioridade na rede sobre a tela e a câmera: com alguém transmitindo, a fala não atrasa
 function voicePriority(sender) {
@@ -3574,18 +3602,11 @@ function isVoiceStream(p, stream) {
 function onTrack(p, e) {
   const stream = e.streams[0] || new MediaStream([e.track]);
   p.streams.set(stream.id, stream);
-  if (e.track.kind === "audio") {
-    // voz: o menor atraso que a rede permitir
-    try { if ("jitterBufferTarget" in e.receiver) e.receiver.jitterBufferTarget = 0; } catch {}
-  }
-  if (e.track.kind === "video") {
-    // Baixa latência sem travar: um respiro de 120 ms absorve a oscilação da rede (com 0 ms, qualquer
-    // atraso de pacote vira travadinha na imagem). Ainda é imperceptível para jogo e controle remoto.
-    try {
-      if ("jitterBufferTarget" in e.receiver) e.receiver.jitterBufferTarget = 120;
-      else if ("playoutDelayHint" in e.receiver) e.receiver.playoutDelayHint = 0.12;
-    } catch {}
-  }
+  // Voz: o menor atraso possível. Câmera: um respiro curto. Tela: buffer maior, ajustado em tuneViewer().
+  const own = S.voice.get(p.userId), isCam = e.track.kind === "video" && own && own.cam === stream.id;
+  if (e.track.kind === "audio" && isVoiceStream(p, stream)) setBuffer(e.receiver, 0);
+  else if (isCam) setBuffer(e.receiver, MD.BUF.cam);
+  else { if (!p.buf) p.buf = MD.bufferTarget(null, null, !!(V.controlling && V.controlling.uid === p.userId)); setBuffer(e.receiver, p.buf.ms); }
   if (e.track.kind === "audio" && p.audios.has(stream.id)) {
     // a mesma transmissão voltou (parou de assistir e assistiu de novo): religa o som
     const a = p.audios.get(stream.id);
@@ -3647,7 +3668,7 @@ function showAudioUnlock() {
 }
 // Conexão com alguém travou: 1º reinicia só o ICE (rápido, a chamada continua a mesma); se não voltar em duas
 // tentativas, refaz a ligação do zero. Só um lado refaz — o outro acompanha pela oferta com sessão nova.
-const ICE_WAIT = { disconnected: 2000, failed: 0 };
+const ICE_WAIT = { disconnected: 1000, failed: 0 };
 function watchPeer(p) {
   const state = p.pc.connectionState;
   clearTimeout(p.fixT);
@@ -3671,6 +3692,15 @@ function repairPeer(p) {
   }
   if (S.socket.id < p.sock) { console.warn("[voz] refazendo conexão com", user(p.userId).username); createPeer(p.sock, p.userId, true); }
   else p.fixT = setTimeout(() => repairPeer(p), 8000);
+}
+// Trocou de rede (Wi-Fi ↔ 4G) ou a internet voltou: não espera a conexão cair, já procura o caminho novo
+function onNetChange() {
+  clearTimeout(V.netT);
+  V.netT = setTimeout(() => {
+    if (!V.channelId) return;
+    if (!S.socket || !S.socket.connected) { V.netChanged = true; return; }      // resumeVoice() cuida quando o servidor responder
+    for (const p of V.peers.values()) if (p.pc.signalingState === "stable") try { p.pc.restartIce(); } catch {}
+  }, 400);
 }
 function applyMic() { const en = !(S.muted || S.deaf); if (V.mic) V.mic.getAudioTracks().forEach(t => (t.enabled = en)); }
 function applyVolumes() {
@@ -3703,10 +3733,7 @@ async function refreshMic(quiet) {
     const old = V.mic, t = s.getAudioTracks()[0];
     V.mic = s;
     applyMic();
-    for (const p of V.peers.values()) {
-      if (p.senders.mic) await p.senders.mic.replaceTrack(t).catch(e => console.warn("[mic] troca", e));
-      else if (p.tracksAdded) { p.voiceId = s.id; p.senders.mic = p.pc.addTrack(t, s); voicePriority(p.senders.mic); }
-    }
+    await Rede.replace("mic", t, s);
     stopMic(old);
     attachMeter(S.me.id, s);
     emit("voice:update", { muted: S.muted || S.deaf });
@@ -3786,41 +3813,33 @@ function micBar(show) {
 }
 
 /* --- transmissão de tela: só é codificada para quem assiste --- */
-function preferCodec(tv, order) {
+function preferCodec(tv, kind, order) {
   try {
-    if (!tv.setCodecPreferences || !window.RTCRtpReceiver || !RTCRtpReceiver.getCapabilities) return;
-    const codecs = RTCRtpReceiver.getCapabilities("video").codecs;
-    const rank = c => { const i = order.indexOf(c.mimeType); return i < 0 ? order.length : i; };
-    tv.setCodecPreferences([...codecs].sort((a, b) => rank(a) - rank(b)));
-  } catch {}
+    if (!tv || !tv.setCodecPreferences || !window.RTCRtpReceiver || !RTCRtpReceiver.getCapabilities) return;
+    tv.setCodecPreferences(MD.sortCodecs(RTCRtpReceiver.getCapabilities(kind).codecs, order));
+  } catch (e) { console.warn("[codec]", kind, e); }
 }
-function screenBitrate() {
-  const q = QUALITY[V.screenCfg.quality] || QUALITY["1080"];
-  return Math.max(1500000, Math.round(q.br / Math.sqrt(Math.max(1, V.viewers.size))));
+/* Voz em rede ruim: RED manda cada pedacinho da fala junto com o anterior, então perder um pacote não corta a palavra.
+   Dobra o tráfego da voz (que já é pequeno): fica só para calls de até 6 pessoas. */
+function voiceCodec(p) {
+  const people = [...S.voice.values()].filter(v => v.channelId === V.channelId).length;
+  const tv = p.senders.mic && p.pc.getTransceivers().find(t => t.sender === p.senders.mic);
+  preferCodec(tv, "audio", people <= 6 ? ["audio/red", "audio/opus"] : ["audio/opus"]);
 }
+const screenQ = () => QUALITY[V.screenCfg.quality] || QUALITY["1080"];
 function viewerEnc(p) {
-  const q = QUALITY[V.screenCfg.quality] || QUALITY["1080"], v = p.viewer || {};
   const vt = V.screen && V.screen.getVideoTracks()[0], st = vt ? vt.getSettings() : {};
-  const srcH = st.height || q.h;
-  // a resolução segue a tela de quem assiste (celular também: as telas de hoje passam de 1080p)
-  let maxH = Math.max(480, Math.min(v.h || q.h, q.h, v.mobile ? 1080 : q.h));
-  let br = screenBitrate(), fps = q.fps;
-  if (v.mobile) br = Math.min(br, 5000000);
-  if (v.slow) { br = Math.min(br, 1200000); maxH = Math.min(maxH, 540); fps = Math.min(fps, 24); }
-  return { maxBitrate: br, maxFramerate: fps, scaleResolutionDownBy: Math.max(1, srcH / maxH) };
+  return MD.screenEncoding({ q: screenQ(), srcH: st.height, viewer: p.viewer, viewers: V.viewers.size, still: V.still && !V.granted.size });
 }
+// "auto" se comporta como texto até o conteúdo começar a se mexer (vídeo, jogo)
+const screenDetail = () => V.screenCfg.mode === "detail" || (V.screenCfg.mode === "auto" && !V.busy);
 function addScreenTo(p) {
   if (!V.screen || p.senders.screen) return;
-  const q = QUALITY[V.screenCfg.quality] || QUALITY["1080"], detail = V.screenCfg.mode === "detail";
   const vt = V.screen.getVideoTracks()[0];
   if (!vt) return;
-  const tv = p.pc.addTransceiver(vt, { direction: "sendonly", streams: [V.screen], sendEncodings: [{ ...viewerEnc(p), priority: "high", networkPriority: "high" }] });
-  preferCodec(tv, detail ? ["video/VP9", "video/H264", "video/VP8", "video/AV1"] : ["video/H264", "video/VP8", "video/VP9", "video/AV1"]);
-  try {
-    const prm = tv.sender.getParameters();
-    prm.degradationPreference = detail ? "maintain-resolution" : "maintain-framerate";
-    tv.sender.setParameters(prm).catch(() => {});
-  } catch {}
+  const enc = { ...viewerEnc(p), priority: "high", networkPriority: "high" };
+  const tv = p.pc.addTransceiver(vt, { direction: "sendonly", streams: [V.screen], sendEncodings: MD.layers(enc, false) });
+  preferCodec(tv, "video", MD.codecOrder({ mode: V.screenCfg.mode, enc: V.encCaps, dec: p.viewer && p.viewer.dec, viewers: V.viewers.size, cores: navigator.hardwareConcurrency || 4 }));
   p.senders.screen = [tv];
   const at = V.screen.getAudioTracks()[0];
   if (at) p.senders.screen.push(p.pc.addTransceiver(at, { direction: "sendonly", streams: [V.screen] }));
@@ -3834,7 +3853,6 @@ function removeScreenFrom(p) {
 }
 function rebalance() {
   if (!V.screen) return;
-  const q = QUALITY[V.screenCfg.quality] || QUALITY["1080"], br = screenBitrate();
   for (const p of V.peers.values()) {
     const tv = p.senders.screen && p.senders.screen[0];
     if (!tv) continue;
@@ -3842,9 +3860,88 @@ function rebalance() {
       const prm = tv.sender.getParameters();
       if (!prm.encodings || !prm.encodings.length) continue;
       Object.assign(prm.encodings[0], viewerEnc(p));
+      prm.degradationPreference = screenDetail() ? "maintain-resolution" : "maintain-framerate";
       tv.sender.setParameters(prm).catch(() => {});
     } catch {}
   }
+}
+
+/* --- camada de transporte ---
+   A interface só fala com "Rede": publicar, trocar e retirar uma mídia, assistir alguém, pegar o que chegou.
+   Hoje é a malha (cada um manda direto para os outros). Um servidor de mídia (SFU) entra como outro objeto com
+   estas mesmas funções, escolhido pelo modo que o servidor informa (lib/ice.js) — sem mexer em botão nem em tela. */
+const Malha = {
+  publish(kind) { if (kind === "cam") for (const p of V.peers.values()) addCamTo(p); },   // a tela só vai para quem assiste (sinal "watch")
+  unpublish(kind) {
+    for (const p of V.peers.values()) {
+      if (kind === "screen") { removeScreenFrom(p); continue; }
+      const tv = p.senders.cam;
+      if (tv) { try { tv.stop ? tv.stop() : p.pc.removeTrack(tv.sender); } catch {} delete p.senders.cam; }
+    }
+  },
+  async replace(kind, track, stream) {
+    for (const p of V.peers.values()) {
+      const sender = kind === "mic" ? p.senders.mic : p.senders.cam && p.senders.cam.sender;
+      if (sender) await sender.replaceTrack(track).catch(e => console.warn("[rede] troca de", kind, e));
+      else if (kind === "mic" && p.tracksAdded) addMicTo(p, track, stream);
+    }
+  },
+  subscribe(uid) { const p = peerByUser(uid); if (p) sendWatch(p); return !!p; },
+  unsubscribe(uid, streamId) {
+    const p = peerByUser(uid);
+    if (!p) return;
+    sig(p.sock, { unwatch: true });
+    const au = p.audios.get(streamId);
+    if (au) { au.pause(); au.srcObject = null; p.audios.delete(streamId); }
+    p.streams.delete(streamId);
+  },
+  stream(uid, streamId) { const p = peerByUser(uid); return (p && p.streams.get(streamId)) || null; },
+  tune: rebalance
+};
+const REDES = { malha: Malha };
+const Rede = new Proxy({}, { get: (_t, k) => (REDES[S.callMode] || Malha)[k] });
+
+/* --- ajuste contínuo: buffer de quem assiste e quadros por segundo de quem transmite --- */
+function setBuffer(rec, ms) {
+  try { if ("jitterBufferTarget" in rec) rec.jitterBufferTarget = ms; else if ("playoutDelayHint" in rec) rec.playoutDelayHint = ms / 1000; } catch {}
+}
+async function mediaTick() {
+  if (V.ticking || !V.channelId) return;
+  V.ticking = true;
+  try { await tuneViewer(); await tuneScreen(); } catch (e) { console.warn("[midia]", e); } finally { V.ticking = false; }
+}
+async function tuneViewer() {
+  for (const uid of V.watching) {
+    const p = peerByUser(uid), st = S.voice.get(uid), stream = st && st.screen && Rede.stream(uid, st.screen), vt = stream && stream.getVideoTracks()[0];
+    if (!vt) continue;
+    let now = null;
+    (await p.pc.getStats()).forEach(x => { if (x.type === "inbound-rtp" && x.kind === "video" && x.trackIdentifier === vt.id) now = { recv: x.packetsReceived || 0, lost: x.packetsLost || 0, freezes: x.freezeCount || 0, jitter: x.jitter || 0, fps: x.framesPerSecond }; });
+    if (!now) continue;
+    p.buf = MD.bufferTarget(p.buf, now, !!(V.controlling && V.controlling.uid === uid));
+    for (const rec of p.pc.getReceivers()) if (stream.getTracks().includes(rec.track)) setBuffer(rec, p.buf.ms);   // imagem e som da tela andam juntos
+  }
+}
+async function tuneScreen() {
+  if (!V.screen || V.screenCfg.mode === "motion") return;
+  const p = [...V.peers.values()].find(x => x.senders.screen && x.pc.connectionState === "connected");
+  if (!p) { V.motion = null; return; }                                  // ninguém assistindo: nada está sendo codificado
+  let out = null, fps = null;
+  (await p.senders.screen[0].sender.getStats()).forEach(x => {
+    if (x.type === "outbound-rtp") out = x;
+    if (x.type === "media-source") fps = x.framesPerSecond == null ? 0 : x.framesPerSecond;
+  });
+  if (!out || !out.frameWidth) return;
+  V.motion = (V.motionOf === p ? V.motion : null) || new MD.Motion();
+  V.motionOf = p;
+  const m = V.motion.feed({ t: out.timestamp / 1000, bytes: out.bytesSent || 0, frames: out.framesEncoded || 0, w: out.frameWidth, h: out.frameHeight, fps });
+  if (m.still === !!V.still && m.busy === !!V.busy) return;
+  V.still = m.still;
+  if (m.busy !== !!V.busy) {
+    V.busy = m.busy;
+    const vt = V.screen.getVideoTracks()[0];
+    if (vt && "contentHint" in vt) vt.contentHint = screenDetail() ? "detail" : "motion";
+  }
+  Rede.tune();
 }
 async function startScreen(cfg) {
   const native = ANDROID && ANDROID.startScreen;
@@ -3874,12 +3971,14 @@ async function startScreen(cfg) {
     toast("Som do PC desligado nesta transmissão: no seu Windows ele levaria as vozes da call junto (eco). Para mandar som, transmita uma aba do navegador ou use o Windows 11.", "warn", 9000);
   }
   const vt = stream.getVideoTracks()[0];
-  if ("contentHint" in vt) vt.contentHint = cfg.mode === "detail" ? "detail" : "motion";
+  if ("contentHint" in vt) vt.contentHint = cfg.mode === "motion" ? "motion" : "detail";
   stream.getAudioTracks().forEach(t => { if ("contentHint" in t) t.contentHint = "music"; });
   vt.addEventListener("ended", () => stopScreen());
   if (V.screen) stopScreen(true);
   V.screen = stream;
   V.screenCfg = cfg;
+  V.encCaps = await MD.probe("enc", q).catch(() => ({}));
+  if (V.screen !== stream) return;                       // parou enquanto conferia a placa de vídeo
   await emit("voice:update", { screen: stream.id });
   sfx("live");
   toast("Você está ao vivo! A transmissão só é enviada para quem assiste.", "ok", 4000);
@@ -3906,7 +4005,8 @@ async function ownAudioSafe(stream) {
 function stopScreen(silent) {
   if (!V.screen) return;
   for (const sock of [...V.granted.keys()]) endGrant(sock);
-  for (const p of V.peers.values()) removeScreenFrom(p);
+  Rede.unpublish("screen");
+  V.still = V.busy = false; V.motion = V.motionOf = null;
   V.screen.getTracks().forEach(t => t.stop());
   if (V.screen._stopNative) V.screen._stopNative();
   V.screen = null;
@@ -4082,15 +4182,11 @@ function openFromUrl(url) {
 async function applyScreenQuality() {
   const vt = V.screen && V.screen.getVideoTracks()[0];
   if (!vt) return;
-  const q = QUALITY[V.screenCfg.quality] || QUALITY["1080"];
-  if ("contentHint" in vt) vt.contentHint = V.screenCfg.mode === "detail" ? "detail" : "motion";
+  const q = screenQ();
+  V.still = V.busy = false; V.motion = null;
+  if ("contentHint" in vt) vt.contentHint = screenDetail() ? "detail" : "motion";
   try { await vt.applyConstraints({ width: { max: q.w }, height: { max: q.h }, frameRate: { max: q.fps } }); } catch {}
-  for (const p of V.peers.values()) {
-    const tv = p.senders.screen && p.senders.screen[0];
-    if (!tv) continue;
-    try { const prm = tv.sender.getParameters(); prm.degradationPreference = V.screenCfg.mode === "detail" ? "maintain-resolution" : "maintain-framerate"; await tv.sender.setParameters(prm); } catch {}
-  }
-  rebalance();
+  Rede.tune();
   toast(`Qualidade: ${q.label} · ${q.fps} FPS`, "ok");
   schedule("stage");
 }
@@ -4098,20 +4194,15 @@ function watch(uid) {
   const st = S.voice.get(uid), p = peerByUser(uid);
   if (!st || !st.screen || !p) { toast("Ainda conectando com essa pessoa — tente de novo em instantes.", "warn"); return; }
   V.watching.add(uid);
-  sendWatch(p);
+  Rede.subscribe(uid);
   V.focus = uid + ":screen";
   schedule("stage");
 }
 function unwatch(uid) {
   if (V.controlling && V.controlling.uid === uid) stopControlling();
   V.watching.delete(uid);
-  const p = peerByUser(uid), st = S.voice.get(uid);
-  if (p) sig(p.sock, { unwatch: true });
-  if (p && st && st.screen) {
-    const au = p.audios.get(st.screen);
-    if (au) { au.pause(); au.srcObject = null; p.audios.delete(st.screen); }
-    p.streams.delete(st.screen);
-  }
+  const st = S.voice.get(uid);
+  Rede.unsubscribe(uid, st && st.screen);
   if (V.focus === uid + ":screen") V.focus = null;
   schedule("stage");
   updateMini();
@@ -4123,7 +4214,7 @@ function addCamTo(p) {
   const t = V.cam.getVideoTracks()[0];
   if (!t) return;
   p.senders.cam = p.pc.addTransceiver(t, { direction: "sendonly", streams: [V.cam], sendEncodings: [{ maxBitrate: 600000, maxFramerate: 24 }] });
-  preferCodec(p.senders.cam, ["video/H264", "video/VP8", "video/VP9"]);
+  preferCodec(p.senders.cam, "video", ["video/H264", "video/VP8", "video/VP9"]);
 }
 async function toggleCam() {
   if (!V.channelId) { toast("Entre em uma sala de voz para ligar a câmera.", "warn"); return; }
@@ -4134,7 +4225,7 @@ async function toggleCam() {
   if ("contentHint" in t) t.contentHint = "motion";
   t.addEventListener("ended", () => stopCam());
   await emit("voice:update", { cam: V.cam.id });
-  for (const p of V.peers.values()) addCamTo(p);
+  Rede.publish("cam");
   renderAll();
 }
 function camConstraints(facing, exact) {
@@ -4161,7 +4252,7 @@ async function flipCam() {
     // mesma MediaStream e mesmos transceivers: quem assiste continua recebendo sem renegociar
     if (old) V.cam.removeTrack(old);
     V.cam.addTrack(t);
-    for (const p of V.peers.values()) if (p.senders.cam && p.senders.cam.sender) await p.senders.cam.sender.replaceTrack(t).catch(() => {});
+    await Rede.replace("cam", t);
     V.camFacing = next;
     toast(next === "user" ? "Câmera frontal." : "Câmera traseira.", "ok", 1800);
   } catch {
@@ -4173,7 +4264,7 @@ async function flipCam() {
         if (old) V.cam.removeTrack(old);
         V.cam.addTrack(t);
         t.addEventListener("ended", () => stopCam());
-        for (const p of V.peers.values()) if (p.senders.cam && p.senders.cam.sender) await p.senders.cam.sender.replaceTrack(t).catch(() => {});
+        await Rede.replace("cam", t);
       }
     } catch { stopCam(); }
     toast("Não foi possível virar a câmera.", "error");
@@ -4184,7 +4275,7 @@ async function flipCam() {
 }
 function stopCam(silent) {
   if (!V.cam) return;
-  for (const p of V.peers.values()) if (p.senders.cam) { try { p.senders.cam.stop ? p.senders.cam.stop() : p.pc.removeTrack(p.senders.cam.sender); } catch {} delete p.senders.cam; }
+  Rede.unpublish("cam");
   V.cam.getTracks().forEach(t => t.stop());
   V.cam = null;
   if (!silent) { emit("voice:update", { cam: null }); renderAll(); }
@@ -4703,6 +4794,7 @@ function onGranted(p, mode, pad) {
     pad: +pad >= 2, kbPad: store.get("kbPad", false), padSent: new Map(), padFail: new Set(), player: {}, kbState: new Set(), off: new Set(), mine: new Set(), listKey: "" };
   if (prev) { V.controlling.padSent = prev.padSent; V.controlling.player = prev.player; V.controlling.off = prev.off; V.controlling.mine = prev.mine; }
   V.focus = p.userId + ":screen";
+  mediaTick();                               // controlando: o buffer cai na hora para a resposta ficar imediata
   sfx("live");
   const padTip = V.controlling.pad ? " Cada controle seu aparece no PC dele como um controle de Xbox de verdade (outro jogador) — no jogo, aperte Start para entrar." : " O PC dele não tem o driver de controle virtual: por enquanto só o teclado funciona.";
   toast(mode === "full" ? `Você está controlando o PC de ${user(p.userId).username}. Clique na transmissão para usar mouse e teclado.${padTip}` : `Co-op liberado! Clique na transmissão para jogar.${padTip}`, "ok", 7000);
@@ -4760,6 +4852,7 @@ function stopControlling(silent, msg) {
   if (c.mode === "full") dcSend("u 0\nu 1\nu 2");
   if (!silent) { const p = V.peers.get(c.sock); if (p) sig(p.sock, { ctrlEnd: true }); }
   V.controlling = null;
+  mediaTick();
   if (msg) toast(msg, "info");
   schedule("stage");
   renderCtrlBar();
@@ -5054,13 +5147,13 @@ function stageTiles(cid) {
   const people = [...S.voice.values()].filter(v => v.channelId === cid).sort((a, b) => a.at - b.at);
   const tiles = [];
   for (const v of people) {
-    const mine = v.userId === S.me.id, p = mine ? null : peerByUser(v.userId);
+    const mine = v.userId === S.me.id;
     if (v.screen) {
       const watching = mine || V.watching.has(v.userId);
-      const stream = mine ? V.screen : watching && p ? p.streams.get(v.screen) || null : null;
+      const stream = mine ? V.screen : watching ? Rede.stream(v.userId, v.screen) : null;
       tiles.push({ key: v.userId + ":screen", kind: "screen", v, stream, watching });
     }
-    const cam = v.cam ? (mine ? V.cam : p ? p.streams.get(v.cam) || null : null) : null;
+    const cam = v.cam ? (mine ? V.cam : Rede.stream(v.userId, v.cam)) : null;
     tiles.push({ key: v.userId + ":user", kind: "user", v, stream: cam });
   }
   return tiles;
@@ -5136,18 +5229,20 @@ function renderStage() {
   });
   if (V.act) els.unshift(actElement());
   existing.forEach(el => { const v = el.querySelector("video"); if (v) v.srcObject = null; el.remove(); });
+  // moveBefore() muda o elemento de lugar sem recarregar o que está dentro (o player de música é um <iframe>)
+  const place = (parent, node, ref) => { if (parent.moveBefore && node.isConnected && parent.isConnected) parent.moveBefore(node, ref); else parent.insertBefore(node, ref); };
   let strip = grid.querySelector(":scope > .strip");
   if (V.focus) {
-    if (!strip) { strip = document.createElement("div"); strip.className = "strip"; }
+    if (!strip) { strip = document.createElement("div"); strip.className = "strip"; grid.append(strip); }
     const big = els.find(e => e.dataset.key === V.focus);
-    if (grid.firstElementChild !== big) grid.prepend(big);
+    if (grid.firstElementChild !== big) place(grid, big, grid.firstElementChild);
     const rest = els.filter(e => e !== big);
-    rest.forEach((e, i) => { if (strip.children[i] !== e) strip.insertBefore(e, strip.children[i] || null); });
-    if (strip.parentNode !== grid || grid.lastElementChild !== strip) grid.append(strip);
+    rest.forEach((e, i) => { if (strip.children[i] !== e) place(strip, e, strip.children[i] || null); });
+    if (grid.lastElementChild !== strip) place(grid, strip, null);
     strip.classList.toggle("hidden", !rest.length);
   } else {
-    if (strip) { [...strip.children].forEach(e => grid.append(e)); strip.remove(); }
-    els.forEach((e, i) => { if (grid.children[i] !== e) grid.insertBefore(e, grid.children[i] || null); });
+    if (strip) { [...strip.children].forEach(e => place(grid, e, null)); strip.remove(); }
+    els.forEach((e, i) => { if (grid.children[i] !== e) place(grid, e, grid.children[i] || null); });
   }
   layoutGrid(grid);
   if (!grid._ro && window.ResizeObserver) { grid._ro = new ResizeObserver(() => layoutGrid(grid)); grid._ro.observe(grid); }
@@ -5262,10 +5357,10 @@ function callChatOnMsg(channelId, m) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Atividades na call: Ouvir juntos (YouTube), Lousa, Jogo da velha,   */
+/* Atividades na call: música, lousa, jogo da velha,                   */
 /* sons para todos e reações voando na tela                            */
 /* ------------------------------------------------------------------ */
-const ACT_NAMES = { sp: "🎧 o Spotify", yt: "🎵 Ouvir juntos", board: "🎨 a Lousa", ttt: "❌⭕ Jogo da velha" };
+const ACT_NAMES = { music: "🎵 a música", board: "🎨 a Lousa", ttt: "❌⭕ Jogo da velha" };
 const nowServer = () => Date.now() + (S.clockOff || 0);
 function startActivity(type) {
   if (!V.channelId) { toast("Entre numa sala de voz primeiro.", "warn"); return; }
@@ -5273,8 +5368,7 @@ function startActivity(type) {
 }
 function actMenu(at) {
   menu(at, [
-    { label: "Ouvir juntos (YouTube)", icon: "music", hint: "música e vídeo", run: () => startActivity("yt") },
-    { label: "Ouvir juntos (Spotify)", icon: "headphones", hint: "músicas e playlists", run: () => startActivity("sp") },
+    { label: "Ouvir música juntos", icon: "music", hint: "YouTube e Spotify", run: () => startActivity("music") },
     { label: "Lousa", icon: "brush", hint: "desenhar junto", run: () => startActivity("board") },
     { label: "Jogo da velha", icon: "grid3", hint: "2 jogadores", run: () => startActivity("ttt") },
     V.act && "-",
@@ -5291,7 +5385,7 @@ function actElement() {
     el.dataset.key = "__act";
     el._type = a.type;
     V.actEl = el;
-    ({ yt: mountYT, sp: mountSpotify, board: mountBoard, ttt: mountTTT })[a.type](el);
+    ({ music: mountMusic, board: mountBoard, ttt: mountTTT })[a.type](el);
     el.addEventListener("click", e => {
       const b = e.target.closest("[data-mm]");
       if (!b) return;
@@ -5323,10 +5417,9 @@ function onAct(a) {
   if (a.type && a.type !== prev) { V.actMin = false; V.focus = "__act"; if (a.by !== S.me.id) toast(`${user(a.by).username} abriu ${ACT_NAMES[a.type]} na call!`, "info"); }
   schedule("stage");
 }
-const isLeader = () => { const ids = [...S.voice.values()].filter(v => v.channelId === V.channelId).map(v => v.userId).sort(); return ids[0] === S.me.id; };
 const fmtSec = s => { s = Math.max(0, Math.floor(s || 0)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
 
-/* --- Ouvir juntos (YouTube sincronizado) --- */
+/* --- YouTube --- */
 let ytApi = null;
 function loadYT() {
   if (window.YT && window.YT.Player) return Promise.resolve();
@@ -5346,121 +5439,7 @@ function ytId(url) {
   const m = s.match(/(?:youtu\.be\/|[?&]v=|\/shorts\/|\/embed\/|\/live\/)([A-Za-z0-9_-]{11})/) || s.match(/^([A-Za-z0-9_-]{11})$/);
   return m ? m[1] : "";
 }
-const ytPos = st => (st.pos || 0) + (st.playing ? (nowServer() - st.at) / 1000 : 0);
-function mountYT(el) {
-  el.innerHTML = `<div class="yt-wrap"><div class="yt-player"><div class="yt-frame"></div><div class="yt-empty">${ic("music", "lg")}<b>Ouvir juntos</b><small>Cole um link do YouTube aqui embaixo — música, clipe ou vídeo. Todo mundo na call ouve sincronizado.</small></div></div>
-    <div class="yt-bar"><button class="icon-btn" data-yt="toggle" data-tip="Tocar / pausar">${ic("play")}</button><button class="icon-btn" data-yt="skip" data-tip="Próxima">${ic("skip")}</button><span class="yt-time">0:00</span><input type="range" class="yt-seek" min="0" max="100" value="0" step="0.5"><span class="yt-dur">0:00</span><span data-tip="Volume (só para você)" style="display:grid">${ic("volume", "sm")}</span><input type="range" class="yt-vol" min="0" max="100" value="${store.get("ytVol", 70)}"><span class="mm-sep"></span><button class="icon-btn" data-mm="mute" data-tip="Mutar a música (só para você)">${ic(musicMuted() ? "volumeX" : "volume")}</button><button class="icon-btn" data-mm="min" data-tip="Diminuir / aumentar o player">${ic("minimize")}</button></div>
-    <div class="yt-now hidden"></div>
-    <form class="yt-add"><input placeholder="Nome da música, ou link do YouTube ou do Spotify…" spellcheck="false" enterkeyhint="search"><button class="btn sm primary">${ic("search", "sm")}Tocar</button></form>
-    <div class="yt-results hidden"></div>
-    <div class="yt-queue"></div></div>`;
-  let player = null, ready = false, lastVid = "", seeking = false;
-  const st = () => (V.act && V.act.type === "yt" ? V.act.state : null);
-  const push = s => emit("act:state", { state: s }).then(r => r.error && toast(r.error, "error"));
-  const next = () => { const s = st(); if (!s) return; const q = (s.queue || []).slice(); const vid = q.shift() || ""; push({ ...s, vid, queue: q, playing: !!vid, pos: 0 }); };
-  loadYT().then(() => {
-    player = new YT.Player(el.querySelector(".yt-frame"), {
-      width: "100%", height: "100%",
-      playerVars: { autoplay: 1, controls: 0, disablekb: 1, modestbranding: 1, rel: 0, playsinline: 1, iv_load_policy: 3, origin: location.origin },
-      events: {
-        onReady: () => { ready = true; player.setVolume(+el.querySelector(".yt-vol").value); sync(); },
-        onStateChange: e => { if (e.data === 0 && isLeader()) next(); },
-        onError: () => { toast("Esse vídeo não pode tocar fora do YouTube. Pulando…", "warn"); if (isLeader()) next(); }
-      }
-    });
-  }).catch(e => toast(e.message, "error"));
-  function sync() {
-    const s = st();
-    if (!s) return;
-    el.querySelector(".yt-empty").classList.toggle("hidden", !!s.vid);
-    el.querySelector('[data-yt="toggle"]').innerHTML = ic(s.playing ? "pause" : "play");
-    const q = s.queue || [];
-    el.querySelector(".yt-queue").innerHTML = q.length ? `<span class="label">Na fila — ${q.length}</span><div class="yt-qs">${q.map((v, i) => `<div class="yt-q" data-v="${esc(v)}"><img src="https://i.ytimg.com/vi/${esc(v)}/mqdefault.jpg" alt="" referrerpolicy="no-referrer"><button class="icon-btn" data-yt-del="${i}" data-tip="Tirar da fila">${ic("x", "xs")}</button></div>`).join("")}</div>` : "";
-    if (!ready || !player) return;
-    if (!s.vid) { if (lastVid) { player.stopVideo(); lastVid = ""; } return; }
-    const want = ytPos(s);
-    if (s.vid !== lastVid) {
-      lastVid = s.vid;
-      player.loadVideoById({ videoId: s.vid, startSeconds: want });
-      if (!s.playing) setTimeout(() => player.pauseVideo(), 400);
-      return;
-    }
-    if (Math.abs((player.getCurrentTime() || 0) - want) > 1.5) player.seekTo(want, true);
-    const ps = player.getPlayerState();
-    if (s.playing && ps !== 1 && ps !== 3) player.playVideo();
-    if (!s.playing && ps === 1) player.pauseVideo();
-  }
-  const timer = setInterval(() => {
-    if (!player || !ready) return;
-    if (S.deaf || musicMuted()) player.mute(); else player.unMute();
-    const s = st();
-    const dur = player.getDuration ? player.getDuration() || 0 : 0, cur = s && s.vid ? ytPos(s) : 0;
-    const seek = el.querySelector(".yt-seek");
-    if (!seeking) { seek.max = Math.max(1, dur); seek.value = Math.min(cur, dur || cur); }
-    el.querySelector(".yt-time").textContent = fmtSec(cur);
-    el.querySelector(".yt-dur").textContent = fmtSec(dur);
-  }, 500);
-  const drift = setInterval(sync, 4000);
-  el.addEventListener("click", e => {
-    const b = e.target.closest("[data-yt]"), del = e.target.closest("[data-yt-del]");
-    const s = st();
-    if (!s) return;
-    if (del) { const q = (s.queue || []).slice(); q.splice(+del.dataset.ytDel, 1); push({ ...s, pos: ytPos(s), queue: q }); return; }
-    if (!b) return;
-    if (b.dataset.yt === "toggle" && s.vid) push({ ...s, playing: !s.playing, pos: ytPos(s) });
-    if (b.dataset.yt === "skip") next();
-  });
-  const seek = el.querySelector(".yt-seek");
-  seek.addEventListener("input", () => { seeking = true; });
-  seek.addEventListener("change", () => { seeking = false; const s = st(); if (s && s.vid) push({ ...s, pos: +seek.value }); });
-  el.querySelector(".yt-vol").addEventListener("input", e => { store.set("ytVol", +e.target.value); if (player && ready) player.setVolume(+e.target.value); });
-  const titles = new Map();
-  const needTitles = ids => { const miss = ids.filter(x => x && !titles.has(x)); if (!miss.length) return; miss.forEach(x => titles.set(x, "")); emit("music:titles", { ids: miss }).then(r => { for (const [k, v] of Object.entries(r.titles || {})) titles.set(k, v); drawMeta(); }); };
-  const drawMeta = () => {
-    const s = st();
-    if (!s) return;
-    const now = el.querySelector(".yt-now");
-    now.classList.toggle("hidden", !s.vid);
-    if (s.vid) now.innerHTML = `<span class="eq${s.playing ? " on" : ""}"><i></i><i></i><i></i></span><b>${esc(titles.get(s.vid) || "Tocando agora")}</b>`;
-    $$(".yt-q", el).forEach(q => { const v = q.dataset.v; if (v) q.dataset.tip = titles.get(v) || "Na fila"; });
-    needTitles([s.vid, ...(s.queue || [])]);
-  };
-  const addVid = id => {
-    const s = st();
-    if (!s) return;
-    if (!s.vid) push({ ...s, vid: id, pos: 0, playing: true });
-    else { push({ ...s, pos: ytPos(s), queue: [...(s.queue || []), id].slice(0, 50) }); toast("Adicionado à fila. 🎵", "ok"); }
-  };
-  const results = el.querySelector(".yt-results");
-  el.querySelector(".yt-add").addEventListener("submit", async e => {
-    e.preventDefault();
-    const inp = e.target.querySelector("input"), text = inp.value.trim(), id = ytId(text);
-    if (!text) return;
-    if (id) { inp.value = ""; results.classList.add("hidden"); addVid(id); return; }
-    const btn = e.target.querySelector("button");
-    btn.classList.add("loading");
-    const r = await emit("music:search", { q: text });
-    btn.classList.remove("loading");
-    if (r.error) { toast(r.error, "warn", 7000); return; }
-    if (!r.results.length) { toast("Nada encontrado com esse nome.", "warn"); return; }
-    inp.value = "";
-    results.innerHTML = `<div class="yr-head"><small>${r.from ? `Do Spotify: <b>${esc(r.from)}</b> — escolha a versão inteira` : "Escolha a música"}</small><button class="icon-btn" type="button" data-yr-close>${ic("x", "sm")}</button></div>` + r.results.map(x => `<button type="button" class="yr" data-yr="${esc(x.id)}" data-t="${esc(x.title)}"><img src="${esc(x.thumb)}" alt="" referrerpolicy="no-referrer"><span><b>${esc(x.title)}</b><small>${esc(x.channel)}</small></span>${ic("plus", "sm")}</button>`).join("");
-    results.classList.remove("hidden");
-  });
-  results.addEventListener("click", e => {
-    if (e.target.closest("[data-yr-close]")) { results.classList.add("hidden"); return; }
-    const b = e.target.closest("[data-yr]");
-    if (!b) return;
-    titles.set(b.dataset.yr, b.dataset.t);
-    addVid(b.dataset.yr);
-    results.classList.add("hidden");
-  });
-  el._update = () => { sync(); drawMeta(); };
-  el._destroy = () => { clearInterval(timer); clearInterval(drift); try { if (player) player.destroy(); } catch {} };
-  drawMeta();
-}
-
-/* --- Ouvir juntos no Spotify (player oficial embutido, sincronizado) --- */
+/* --- Spotify: player oficial embutido e conta conectada --- */
 let spApi = null;
 function loadSpotify() {
   if (window.__spIFrameAPI) return Promise.resolve(window.__spIFrameAPI);
@@ -5488,14 +5467,6 @@ function spUri(text) {
 const SP_KIND = { track: "Música", album: "Álbum", playlist: "Playlist", episode: "Episódio", show: "Podcast", artist: "Artista" };
 const spKind = uri => (uri || "").split(":")[1] || "";
 const spSingle = uri => ["track", "episode"].includes(spKind(uri));      // posição exata só em música/episódio
-const spInfo = new Map();
-function spMeta(uri) {
-  if (spInfo.has(uri)) return Promise.resolve(spInfo.get(uri));
-  const [, kind, id] = uri.split(":");
-  return fetch(`https://open.spotify.com/oembed?url=${encodeURIComponent(`https://open.spotify.com/${kind}/${id}`)}`)
-    .then(r => (r.ok ? r.json() : null)).then(j => { const v = j ? { title: j.title || "", img: j.thumbnail_url || "" } : null; spInfo.set(uri, v); return v; })
-    .catch(() => null);
-}
 // Entrar no Spotify sem sair da Auryx: o login fica guardado no app e o player passa a tocar a música inteira
 const SP_LOGIN = "https://accounts.spotify.com/login?continue=" + encodeURIComponent("https://open.spotify.com/");
 function spotifyLogin(done) {
@@ -5556,7 +5527,7 @@ function loadSpotifySDK() {
 async function spSdkController() {
   const Sp = await loadSpotifySDK();
   const ls = {}, fire = (n, d) => (ls[n] || []).forEach(f => { try { f(d); } catch {} });
-  const player = new Sp.Player({ name: "Auryx Nexos", getOAuthToken: cb => spToken().then(cb), volume: store.get("spVol", 70) / 100 });
+  const player = new Sp.Player({ name: "Auryx Nexos", getOAuthToken: cb => spToken().then(cb), volume: store.get("musicVol", 60) / 100 });
   const call = async (method, path, body) => {
     const t = await spToken();
     if (!t) throw new Error("conecte sua conta de novo");
@@ -5598,189 +5569,330 @@ async function spSdkController() {
 }
 const SP_ERR = { premium: "O player do Spotify só funciona com conta Premium — usando o player comum.", auth: "Sua conexão com o Spotify expirou. Conecte de novo.", init: "Este app não roda o player do Spotify (use o navegador ou o Android) — usando o player comum.", load: "Não foi possível carregar o player do Spotify — usando o player comum.", connect: "O Spotify não aceitou a conexão — usando o player comum.", timeout: "O Spotify demorou para responder — usando o player comum." };
 
-// Troca o Spotify (prévia de 30 s) pela mesma música inteira no player do YouTube, para todos da call
-async function spotifyToFull(s) {
-  if (!s || !s.uri) { toast("Coloque uma música do Spotify primeiro.", "warn"); return; }
-  const [, kind, id] = s.uri.split(":");
-  const r = await emit("music:search", { q: `https://open.spotify.com/${kind}/${id}` });
-  if (r.error) { toast(r.error, "warn", 7000); return; }
-  if (!r.results.length) { toast("Não achei essa música inteira.", "warn"); return; }
-  const st0 = await emit("act:start", { type: "yt" });
-  if (st0 && st0.error) { toast(st0.error, "error"); return; }
-  setTimeout(() => {
-    const cur = V.act && V.act.type === "yt" ? V.act.state : { vid: "", queue: [], playing: false, pos: 0 };
-    emit("act:state", { state: { ...cur, vid: r.results[0].id, pos: 0, playing: true, queue: [] } });
-    toast(`🎧 Tocando "${r.from || r.results[0].title}" inteira`, "ok", 4000);
-  }, 500);
-}
-function mountSpotify(el) {
-  el.innerHTML = `<div class="yt-wrap sp-wrap"><div class="sp-player"><div class="sp-frame"></div><div class="yt-empty sp-empty">${ic("music", "lg")}<b>Ouvir juntos no Spotify</b><small>Cole aqui embaixo o link de uma música, álbum, playlist ou podcast do Spotify (Compartilhar › Copiar link). Todo mundo na call ouve junto.</small></div></div>
-    <div class="yt-bar"><button class="icon-btn" data-sp="toggle" data-tip="Tocar / pausar para todos">${ic("play")}</button><button class="icon-btn" data-sp="skip" data-tip="Próxima da fila">${ic("skip")}</button><span class="yt-time">0:00</span><input type="range" class="yt-seek" min="0" max="100" value="0" step="0.5"><span class="yt-dur">0:00</span><span class="sp-volw"><button class="icon-btn sp-vb" type="button" data-sp="vol-" data-tip="Abaixar o volume (só para você)">−</button><input type="range" class="yt-vol sp-vol" min="0" max="100" step="5" value="${store.get("spVol", 70)}"><button class="icon-btn sp-vb" type="button" data-sp="vol+" data-tip="Aumentar o volume (só para você)">+</button></span><span class="mm-sep"></span><button class="icon-btn" data-mm="mute" data-tip="Mutar a música (só para você)">${ic(musicMuted() ? "volumeX" : "volume")}</button><button class="icon-btn" data-mm="min" data-tip="Diminuir / aumentar o player">${ic("minimize")}</button></div>
-    <form class="yt-add"><input placeholder="Cole um link do Spotify para tocar ou pôr na fila…" spellcheck="false"><button class="btn sm primary">${ic("plus", "sm")}Adicionar</button></form>
-    <div class="yt-queue"></div>
-    <div class="sp-login"></div></div>`;
-  let ctl = null, ready = false, lastUri = "", seeking = false, pb = { paused: true, pos: 0, dur: 0 }, alive = true;
-  const st = () => (V.act && V.act.type === "sp" ? V.act.state : null);
-  const push = s => emit("act:state", { state: s }).then(r => r.error && toast(r.error, "error"));
-  const next = () => { const s = st(); if (!s) return; const q = (s.queue || []).slice(); const uri = q.shift() || ""; push({ ...s, uri, queue: q, playing: !!uri, pos: 0 }); };
-  const posOf = s => (s.pos || 0) + (s.playing ? (nowServer() - s.at) / 1000 : 0);
-  let api = null, creating = false, sdkFailed = false;
-  const useSdk = () => spConnected() && !sdkFailed;
-  const ensureEmbed = () => { if (!api) loadSpotify().then(x => { api = x; if (alive) sync(); }).catch(e => toast(e.message, "error")); };
-  if (!useSdk()) ensureEmbed();
-  // o player do embed troca a .sp-frame por um <iframe>: aqui ela é recriada limpa quando preciso
-  const frame = () => {
-    let f = el.querySelector(".sp-frame");
-    if (!f) { f = document.createElement("div"); f.className = "sp-frame"; el.querySelector(".sp-player").prepend(f); }
-    return f;
-  };
-  const dropCtl = () => {
-    if (ctl) { try { ctl.destroy(); } catch {} }
-    ctl = null; ready = false; creating = false; lastUri = ""; pb = { paused: true, pos: 0, dur: 0 };
-    el.querySelectorAll(".sp-player > iframe").forEach(x => x.remove());
-    frame().innerHTML = "";
-  };
-  function drawLogin() {
-    const sdk = !!(ctl && ctl.sdk);
-    el.classList.toggle("sp-sdk", sdk);
-    el.querySelector(".sp-vol").disabled = !sdk;
-    el.querySelectorAll(".sp-vb").forEach(b => { b.disabled = !sdk; });
-    el.querySelector(".sp-volw").dataset.tip = sdk ? "Volume (só para você)" : "Conecte sua conta do Spotify para mudar o volume";
-    el.querySelector(".sp-login").innerHTML = sdk
-      ? `<small>🟢 Tocando pela sua conta do Spotify — música inteira, sem prévia.</small><button class="btn sm" type="button" data-sp="logout">Desconectar</button>`
-      : spConnected()
-      ? `<small>🎧 Sua conta do Spotify está conectada, mas o player dela não abriu aqui.</small><button class="btn sm primary" type="button" data-sp="full">${ic("play", "sm")}Tocar inteira (sem prévia)</button><button class="btn sm" type="button" data-sp="logout">Desconectar</button>`
-      : `<small>🎧 Tocando só 30 s? ${S.spotifyId ? "Conecte sua conta do Spotify (Premium) para tocar a música inteira e mudar o volume." : "O Spotify só toca a música inteira para quem está logado nele."}</small><button class="btn sm primary" type="button" data-sp="login">${ic("headphones", "sm")}${S.spotifyId ? "Conectar minha conta" : "Entrar no Spotify"}</button><button class="btn sm" type="button" data-sp="full">${ic("play", "sm")}Tocar inteira (sem prévia)</button>`;
-  }
-  function drawNow(uri) {
-    if (!(ctl && ctl.sdk)) return;
-    const m = spInfo.get(uri);
-    frame().innerHTML = uri ? `<div class="sp-now">${m && m.img ? `<img src="${esc(m.img)}" alt="" referrerpolicy="no-referrer">` : `<span class="sp-ph">${ic("music", "lg")}</span>`}<div><b>${esc(m ? m.title : SP_KIND[spKind(uri)] || "Spotify")}</b><small>Tocando pela sua conta do Spotify</small></div></div>` : "";
-    if (uri && !m) spMeta(uri).then(() => { if (alive && lastUri === uri) drawNow(uri); });
-  }
-  function startSdk() {
-    creating = true;
-    spSdkController().then(c => {
-      if (!alive) { c.destroy(); return; }
-      dropCtl();
-      ctl = c; ready = true;
-      wire(c); drawLogin(); sync();
-    }).catch(e => {
-      creating = false; sdkFailed = true;
-      toast(SP_ERR[e.message] || "Spotify: " + e.message, "warn", 7000);
-      drawLogin(); ensureEmbed(); sync();
+/* ---------- Música da call: um player só, fila mista ----------
+   A fila é do servidor (lib/musica.js). Aqui há três partes:
+   - um motor para cada fonte (YouTube, Spotify), que recebe o estado desejado em sync() e se ajusta sozinho;
+   - o controle, que escolhe o motor da faixa atual;
+   - a tela: tocando agora, fila e playlists. */
+const musicRef = text => ytId(text) || spUri(text);
+const musicOp = (op, arg) => emit("music:op", { op, ...arg }).then(r => { if (r.error) toast(r.error, "warn"); return r; });
+
+/* Motor: { sync({ track, playing, pos, hush }), time(), volume(0–100), canVolume(), stop(), destroy() }
+   ev: { dur(id, segundos), ended(id), fail(id), changed() } */
+function ytEngine(box, ev) {
+  let player = null, ready = false, alive = true, cur = null, want = null;
+  loadYT().then(() => {
+    if (!alive) return;
+    const f = document.createElement("div");
+    box.replaceChildren(f);
+    player = new YT.Player(f, {
+      width: "100%", height: "100%",
+      playerVars: { autoplay: 1, controls: 0, disablekb: 1, modestbranding: 1, rel: 0, playsinline: 1, iv_load_policy: 3, origin: location.origin },
+      events: {
+        onReady: () => { ready = true; player.setVolume(store.get("musicVol", 60)); if (want) sync(want); },
+        onStateChange: e => {
+          if (!cur) return;
+          const live = player.getVideoData && player.getVideoData().isLive;
+          if (e.data === 1 && !live) ev.dur(cur.id, player.getDuration() || 0);
+          if (e.data === 0) ev.ended(cur.id);
+        },
+        onError: () => { if (cur) ev.fail(cur.id); }
+      }
     });
+  }).catch(e => { if (alive) toast(e.message, "error"); });
+  function sync(w) {
+    want = w;
+    if (!ready) return;
+    if (w.hush) player.mute(); else player.unMute();
+    if (!cur || cur.id !== w.track.id) {
+      cur = w.track;
+      player[w.playing ? "loadVideoById" : "cueVideoById"]({ videoId: cur.ref, startSeconds: w.pos });
+      return;
+    }
+    const ps = player.getPlayerState();
+    if (ps !== 3 && Math.abs((player.getCurrentTime() || 0) - w.pos) > 1.5) player.seekTo(w.pos, true);
+    if (w.playing && ps !== 1 && ps !== 3 && ps !== 0) player.playVideo();
+    if (!w.playing && ps === 1) player.pauseVideo();
+  }
+  return {
+    sync,
+    time: () => ({ dur: ready && cur ? player.getDuration() || 0 : 0 }),
+    volume(v) { if (ready) player.setVolume(v); },
+    canVolume: () => true,
+    stop() { want = cur = null; if (ready) try { player.stopVideo(); } catch {} },
+    destroy() { alive = false; try { if (player) player.destroy(); } catch {} box.replaceChildren(); }
+  };
+}
+function spEngine(box, ev) {
+  let ctl = null, ready = false, creating = false, sdkFailed = false, api = null, alive = true, cur = null, want = null;
+  let pb = { paused: true, pos: 0, dur: 0 };
+  const useSdk = () => spConnected() && !sdkFailed;
+  const secs = () => (want && spSingle(want.track.ref) ? want.pos : 0);
+  function drop() {
+    if (ctl) try { ctl.destroy(); } catch {}
+    ctl = null; ready = creating = false; cur = null; pb = { paused: true, pos: 0, dur: 0 };
+    box.replaceChildren();
   }
   function wire(c) {
     c.addListener("playback_update", e => {
       const d = e && e.data;
       if (!d) return;
-      const ended = pb.dur > 0 && !pb.paused && d.isPaused && d.position === 0 && pb.pos > 1000;
+      const over = pb.dur > 0 && !pb.paused && d.isPaused && d.position === 0 && pb.pos > 1000;
       pb = { paused: d.isPaused, pos: d.position || 0, dur: d.duration || 0 };
-      // acabou: quem "lidera" a call passa para a próxima da fila
-      if (ended && isLeader()) { const s = st(); if (s && s.playing && (s.queue || []).length) next(); else if (s && s.playing) push({ ...s, playing: false, pos: 0 }); }
+      if (!cur) return;
+      if (pb.dur && spSingle(cur.ref)) ev.dur(cur.id, pb.dur / 1000);
+      if (over) ev.ended(cur.id);
     });
   }
-  // o player só é criado quando já existe algo para tocar
-  function create(uri) {
+  function begin() {                          // toca do ponto em que a call está
+    if (!want || !want.playing || want.hush) return;
+    ctl.play();
+    const at = secs();
+    if (at > 2) setTimeout(() => { if (alive && ctl && cur === want?.track) ctl.seek(secs()); }, 900);
+  }
+  function create() {
     if (creating || ctl) return;
-    if (useSdk()) { startSdk(); return; }
-    if (!api) return;
     creating = true;
-    api.createController(frame(), { width: "100%", height: "100%", uri }, c => {
-      ctl = c;
-      if (!alive) { try { c.destroy(); } catch {} return; }
-      lastUri = uri;
-      c.addListener("ready", () => { ready = true; const s = st(); if (s && s.playing) { c.play(); const w = posOf(s); if (spSingle(s.uri) && w > 2) setTimeout(() => c.seek(w), 900); } });
-      wire(c);
-      drawLogin();
-    });
+    if (useSdk()) {
+      spSdkController().then(c => {
+        if (!alive) { c.destroy(); return; }
+        ctl = c; ready = true; creating = false;
+        wire(c); c.setVolume(store.get("musicVol", 60) / 100); ev.changed();
+        if (want) sync(want);
+      }).catch(e => { creating = false; sdkFailed = true; toast(SP_ERR[e.message] || "Spotify: " + e.message, "warn", 7000); ev.changed(); if (alive && want) create(); });
+      return;
+    }
+    loadSpotify().then(x => {
+      if (!alive || !want) { creating = false; return; }
+      api = x;
+      const f = document.createElement("div");
+      box.replaceChildren(f);
+      cur = want.track;
+      api.createController(f, { width: "100%", height: "100%", uri: cur.ref }, c => {
+        creating = false;
+        if (!alive) { try { c.destroy(); } catch {} return; }
+        ctl = c;
+        c.addListener("ready", () => { if (ready) return; ready = true; begin(); });
+        wire(c); ev.changed();
+      });
+    }).catch(e => { creating = false; if (alive) toast(e.message, "error"); });
   }
-  function drawQueue(s) {
-    const q = s.queue || [];
-    el.querySelector(".yt-queue").innerHTML = q.length ? `<span class="label">Na fila — ${q.length}</span><div class="yt-qs">${q.map((u, i) => { const m = spInfo.get(u); return `<div class="yt-q sp-q" data-tip="${esc(m ? m.title : SP_KIND[spKind(u)] || "Spotify")}">${m && m.img ? `<img src="${esc(m.img)}" alt="" referrerpolicy="no-referrer">` : `<span class="sp-ph">${ic("music")}</span>`}<button class="icon-btn" data-sp-del="${i}" data-tip="Tirar da fila">${ic("x", "xs")}</button></div>`; }).join("")}</div>` : "";
-    for (const u of q) if (!spInfo.has(u)) spMeta(u).then(() => { const s2 = st(); if (s2) drawQueue(s2); });
+  function sync(w) {
+    want = w;
+    if (!ctl) { create(); return; }
+    if (!ready) return;
+    if (!cur || cur.id !== w.track.id) {
+      cur = w.track; pb = { paused: true, pos: 0, dur: 0 };
+      ctl.loadUri(cur.ref);
+      setTimeout(() => { if (alive && ctl && cur === w.track) begin(); }, ctl.sdk ? 0 : 600);
+      return;
+    }
+    if (w.playing && !w.hush && pb.paused) ctl.resume();
+    if ((!w.playing || w.hush) && !pb.paused) ctl.pause();
+    if (w.playing && !w.hush && spSingle(cur.ref) && pb.dur && w.pos * 1000 < pb.dur && Math.abs(pb.pos / 1000 - w.pos) > 2.5) ctl.seek(w.pos);
   }
+  return {
+    sync,
+    time: () => ({ dur: pb.dur / 1000, pos: pb.pos / 1000 }),
+    volume(v) { if (ctl && ctl.sdk) ctl.setVolume(v / 100); },
+    canVolume: () => !!(ctl && ctl.sdk),
+    activate() { if (ctl && ctl.activate) ctl.activate(); },
+    account: () => (ctl && ctl.sdk ? "sdk" : spConnected() ? "falhou" : ""),
+    login() { spotifyConnect(() => { if (!alive) return; sdkFailed = false; drop(); if (want) create(); ev.changed(); }); },
+    logout() { store.del("spTok"); sdkFailed = false; drop(); if (want) create(); ev.changed(); },
+    stop() { want = null; cur = null; if (ctl && ready && !pb.paused) ctl.pause(); },
+    destroy() { alive = false; drop(); }
+  };
+}
+
+function mountMusic(el) {
+  const vol0 = store.get("musicVol", 60);
+  el.innerHTML = `<div class="ms">
+    <div class="ms-main">
+      <div class="ms-screen"><div class="ms-eng" data-src="youtube"></div><div class="ms-eng" data-src="spotify"></div><div class="ms-card"></div>
+        <div class="ms-empty">${ic("music", "lg")}<b>Nada tocando ainda</b><small>Cole um link do YouTube ou do Spotify. Todo mundo na call ouve junto.</small></div></div>
+      <div class="ms-now"><span class="eq"><i></i><i></i><i></i></span><div><b></b><small></small></div></div>
+      <div class="ms-bar"><button class="icon-btn ms-play" type="button" data-ms="toggle" aria-label="Tocar ou pausar para todos">${ic("play")}</button><button class="icon-btn" type="button" data-ms="skip" data-tip="Próxima">${ic("skip")}</button>
+        <span class="ms-t">0:00</span><input type="range" class="ms-seek" min="0" max="100" value="0" step="0.5" aria-label="Posição da música"><span class="ms-d">0:00</span>
+        <button class="icon-btn" type="button" data-mm="mute" data-tip="Mutar a música só para você">${ic(musicMuted() ? "volumeX" : "volume")}</button><input type="range" class="ms-vol" min="0" max="100" step="5" value="${vol0}" aria-label="Volume só para você"><button class="icon-btn" type="button" data-mm="min" data-tip="Diminuir ou ampliar">${ic("minimize")}</button></div>
+      <div class="ms-sp hidden"></div>
+    </div>
+    <div class="ms-side">
+      <form class="ms-add"><input placeholder="${S.musicSearch ? "Nome da música ou link" : "Cole o link da música"}" aria-label="Adicionar música" spellcheck="false" enterkeyhint="${S.musicSearch ? "search" : "done"}"><button class="btn primary">Adicionar</button></form>
+      ${S.musicSearch ? "" : `<p class="ms-hint">A busca por nome ainda não está ligada: por enquanto, cole o link da música.${S.me && S.me.admin ? " ADM: defina <b>YOUTUBE_API_KEY</b> no servidor para ligar." : ""}</p>`}
+      <div class="ms-results hidden"></div>
+      <div class="ms-tabs" role="tablist"><button type="button" role="tab" data-mstab="queue" class="on">Fila</button><button type="button" role="tab" data-mstab="lists">Playlists</button></div>
+      <div class="ms-list" data-pane="queue"></div><div class="ms-list hidden" data-pane="lists"></div>
+    </div></div>`;
+  const q = s => el.querySelector(s), st = () => (V.act && V.act.type === "music" ? V.act.state : null);
+  const posOf = s => s.pos + (s.playing ? (nowServer() - s.at) / 1000 : 0);
+  const single = t => t.source === "youtube" || spSingle(t.ref);
+  const engines = {}, reported = new Set();
+  let tab = "queue", seeking = false, lists = null;
+  const ev = {
+    dur(id, d) { const s = st(), k = id + ":" + Math.round(d); if (s && s.now && s.now.id === id && d > (s.dur || 0) && !reported.has(k)) { reported.add(k); musicOp("dur", { from: id, dur: d }); } },
+    ended(id) { musicOp("ended", { from: id }); },
+    fail(id) { musicOp("fail", { from: id }); },
+    changed() { drawAccount(); drawVolume(); }
+  };
+  const engine = src => engines[src] || (engines[src] = (src === "youtube" ? ytEngine : spEngine)(q(`[data-src="${src}"]`), ev));
   function sync() {
     const s = st();
     if (!s) return;
-    el.querySelector(".sp-empty").classList.toggle("hidden", !!s.uri);
-    el.querySelector('[data-sp="toggle"]').innerHTML = ic(s.playing ? "pause" : "play");
-    el.querySelector(".yt-seek").disabled = !spSingle(s.uri);
-    drawQueue(s);
-    if (s.uri && !ctl) { create(s.uri); return; }
-    if (!ready || !ctl || !s.uri) { if (ready && ctl && !s.uri && !pb.paused) ctl.pause(); return; }
-    if (s.uri !== lastUri) {
-      lastUri = s.uri;
-      ctl.loadUri(s.uri);
-      drawNow(s.uri);
-      if (s.playing) setTimeout(() => { if (!alive) return; ctl.play(); const w = posOf(s); if (spSingle(s.uri) && w > 2) setTimeout(() => ctl.seek(w), 900); }, 600);
-      return;
-    }
-    if (s.playing && pb.paused && !musicMuted()) ctl.resume();
-    if ((!s.playing || musicMuted()) && !pb.paused) ctl.pause();
-    if (s.playing && !musicMuted() && spSingle(s.uri) && pb.dur) {
-      const want = posOf(s);
-      if (want * 1000 < pb.dur && Math.abs(pb.pos / 1000 - want) > 2.5) ctl.seek(want);
-    }
+    for (const [src, e] of Object.entries(engines)) if (!s.now || s.now.source !== src) e.stop();
+    $$(".ms-eng", el).forEach(b => b.classList.toggle("on", !!s.now && b.dataset.src === s.now.source));
+    if (s.now) engine(s.now.source).sync({ track: s.now, playing: s.playing, pos: Math.max(0, posOf(s)), hush: S.deaf || musicMuted() });
   }
-  const timer = setInterval(() => {
-    const s = st();
-    const dur = pb.dur / 1000, cur = s && s.uri ? (spSingle(s.uri) ? Math.min(posOf(s), dur || Infinity) : pb.pos / 1000) : 0;
-    const seek = el.querySelector(".yt-seek");
-    if (!seeking) { seek.max = Math.max(1, dur); seek.value = Math.min(cur, dur || cur); }
-    el.querySelector(".yt-time").textContent = fmtSec(cur);
-    el.querySelector(".yt-dur").textContent = fmtSec(dur);
-    if (ctl && ready && (S.deaf || musicMuted()) && !pb.paused) ctl.pause();
-  }, 500);
-  const drift = setInterval(() => { if (!S.deaf) sync(); }, 4000);
-  el.addEventListener("click", e => {
-    const b = e.target.closest("[data-sp]"), del = e.target.closest("[data-sp-del]");
+  const label = t => t.title || (t.source === "youtube" ? "Vídeo do YouTube" : `${SP_KIND[spKind(t.ref)] || "Faixa"} do Spotify`);
+  const thumb = t => (t.source === "youtube" ? `<img src="https://i.ytimg.com/vi/${esc(t.ref)}/mqdefault.jpg" alt="" loading="lazy" referrerpolicy="no-referrer">` : t.img ? `<img src="${esc(t.img)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="ms-ph">${ic("music", "sm")}</span>`);
+  const srcName = t => (t.source === "youtube" ? "YouTube" : "Spotify");
+  function draw() {
     const s = st();
     if (!s) return;
-    if (del) { const q = (s.queue || []).slice(); q.splice(+del.dataset.spDel, 1); push({ ...s, pos: posOf(s), queue: q }); return; }
-    if (!b) return;
-    if (b.dataset.sp === "toggle" && s.uri) push({ ...s, playing: !s.playing, pos: spSingle(s.uri) ? posOf(s) : 0 });
-    if (b.dataset.sp === "skip") next();
-    if (b.dataset.sp === "full") { spotifyToFull(s); return; }
-    if (b.dataset.sp === "login") spotifyConnect(() => {
-      if (!alive) return;
-      if (spConnected()) { sdkFailed = false; drawLogin(); if (s2u()) { dropCtl(); startSdk(); } return; }
-      if (ctl && s2u()) { lastUri = ""; sync(); }
-    });
-    if (b.dataset.sp === "logout") {
-      store.del("spTok");
-      if (ctl && ctl.sdk) dropCtl();
-      sdkFailed = false; drawLogin(); ensureEmbed(); sync();
-      toast("Conta do Spotify desconectada.", "info");
-    }
-    if (b.dataset.sp === "vol-" || b.dataset.sp === "vol+") setVol(+el.querySelector(".sp-vol").value + (b.dataset.sp === "vol+" ? 10 : -10));
-  });
-  const s2u = () => { const s2 = st(); return !!(s2 && s2.uri); };
-  function setVol(v) {
-    v = Math.max(0, Math.min(100, Math.round(v)));
-    el.querySelector(".sp-vol").value = v;
-    store.set("spVol", v);
-    if (ctl && ctl.sdk) ctl.setVolume(v / 100);
+    const t = s.now;
+    q(".ms-empty").classList.toggle("hidden", !!t);
+    q(".ms-now").classList.toggle("hidden", !t);
+    if (t) { q(".ms-now b").textContent = label(t); q(".ms-now small").textContent = `${srcName(t)}, pedida por ${user(t.by).username}`; }
+    q(".ms-now .eq").classList.toggle("on", s.playing);
+    q('[data-ms="toggle"]').innerHTML = ic(s.playing ? "pause" : "play");
+    q('[data-ms="toggle"]').disabled = q('[data-ms="skip"]').disabled = !t;
+    q(".ms-seek").disabled = !t || !single(t);
+    q('[data-mstab="queue"]').textContent = s.queue.length ? `Fila (${s.queue.length})` : "Fila";
+    q('[data-pane="queue"]').innerHTML = s.queue.length
+      ? `<ol>${s.queue.map((x, i) => `<li draggable="true" data-qid="${esc(x.id)}">${thumb(x)}<div><b>${esc(label(x))}</b><small>${srcName(x)}, por ${esc(user(x.by).username)}</small></div>
+        <span class="ms-acts"><button class="icon-btn" type="button" data-q="jump" data-tip="Tocar agora" aria-label="Tocar agora">${ic("play", "sm")}</button><button class="icon-btn ms-up" type="button" data-q="up" ${i ? "" : "disabled"} data-tip="Subir" aria-label="Subir na fila">${ic("chevron", "sm")}</button><button class="icon-btn" type="button" data-q="down" ${i < s.queue.length - 1 ? "" : "disabled"} data-tip="Descer" aria-label="Descer na fila">${ic("chevron", "sm")}</button><button class="icon-btn" type="button" data-q="remove" data-tip="Tirar da fila" aria-label="Tirar da fila">${ic("x", "sm")}</button></span></li>`).join("")}</ol>
+        <button class="btn sm ghost" type="button" data-ms="clear">Esvaziar a fila</button>`
+      : `<p class="ms-hint">A fila está vazia. As próximas músicas aparecem aqui, na ordem em que chegarem.</p>`;
+    drawCard(); drawAccount(); drawVolume();
   }
-  el.querySelector(".sp-vol").addEventListener("input", e => setVol(+e.target.value));
-  el.addEventListener("pointerdown", () => { if (ctl && ctl.activate) ctl.activate(); });
-  drawLogin();
-  const seek = el.querySelector(".yt-seek");
-  seek.addEventListener("input", () => { seeking = true; });
-  seek.addEventListener("change", () => { seeking = false; const s = st(); if (s && s.uri && spSingle(s.uri)) push({ ...s, pos: +seek.value }); });
-  el.querySelector(".yt-add").addEventListener("submit", e => {
+  // Spotify pela conta da pessoa não tem janela própria: mostra a capa
+  function drawCard() {
+    const s = st(), t = s && s.now, on = !!t && t.source === "spotify" && engines.spotify && engines.spotify.account() === "sdk";
+    q(".ms-card").classList.toggle("on", !!on);
+    q(".ms-card").innerHTML = on ? `${thumb(t)}<div><b>${esc(label(t))}</b><small>Tocando pela sua conta do Spotify</small></div>` : "";
+  }
+  function drawVolume() { const s = st(), e = s && s.now && engines[s.now.source], can = !e || e.canVolume(); q(".ms-vol").disabled = !can; q(".ms-vol").title = can ? "Volume só para você" : "Conecte sua conta do Spotify para mudar o volume"; }
+  function drawAccount() {
+    const s = st(), box = q(".ms-sp"), on = !!(s && s.now && s.now.source === "spotify" && engines.spotify);
+    box.classList.toggle("hidden", !on);
+    if (!on) return;
+    const a = engines.spotify.account(), full = S.musicSearch ? `<button class="btn sm" type="button" data-ms="full">Tocar pelo YouTube</button>` : "";
+    box.innerHTML = a === "sdk" ? `<small>Música inteira, pela sua conta do Spotify.</small><button class="btn sm ghost" type="button" data-ms="sp-out">Desconectar</button>`
+      : a === "falhou" ? `<small>O player da sua conta não abriu neste aparelho. Você está ouvindo pelo player comum.</small>${full}<button class="btn sm ghost" type="button" data-ms="sp-out">Desconectar</button>`
+      : `<small>Ouvindo só 30 segundos? ${S.spotifyId ? "Conecte sua conta Premium para ouvir a música inteira." : "O Spotify só toca inteira para quem está logado nele."}</small><button class="btn sm primary" type="button" data-ms="sp-in">${S.spotifyId ? "Conectar minha conta" : "Entrar no Spotify"}</button>${full}`;
+  }
+  /* playlists do servidor */
+  const inServer = !isDm(V.channelId);
+  async function loadLists() {
+    if (!inServer) { lists = []; drawLists(); return; }
+    const r = await emit("playlist:list", {});
+    if (r.error) { toast(r.error, "warn"); return; }
+    lists = r.lists; el._max = r; drawLists();
+  }
+  function drawLists() {
+    const p = q('[data-pane="lists"]');
+    if (!inServer) { p.innerHTML = `<p class="ms-hint">Playlists ficam guardadas nos servidores. Numa call privada, use a fila.</p>`; return; }
+    if (!lists) { p.innerHTML = `<p class="ms-hint">Carregando…</p>`; return; }
+    p.innerHTML = `<form class="ms-save"><input maxlength="40" placeholder="Nome da playlist" aria-label="Nome da playlist"><button class="btn sm">Salvar a fila atual</button></form>` + (lists.length
+      ? `<ul>${lists.map(l => `<li data-lid="${esc(l.id)}"><span class="ms-ph">${ic("music", "sm")}</span><div><b>${esc(l.name)}</b><small>${l.count} ${l.count === 1 ? "música" : "músicas"}, de ${esc(user(l.by).username)}</small></div>
+        <span class="ms-acts"><button class="btn sm" type="button" data-l="add">Pôr na fila</button><button class="icon-btn" type="button" data-l="more" aria-label="Mais opções" data-tip="Mais opções">${ic("chevron", "sm")}</button></span></li>`).join("")}</ul>`
+      : `<p class="ms-hint">Nenhuma playlist neste servidor. Monte uma fila e salve aqui para usar outro dia.</p>`);
+  }
+  const loadList = async (id, replace) => { const r = await emit("playlist:load", { id, replace }); if (r.error) return toast(r.error, "warn"); toast(replace ? "Playlist tocando." : `${r.count} ${r.count === 1 ? "música adicionada" : "músicas adicionadas"} à fila.`, "ok"); setTab("queue"); };
+  function listMenu(at, l) {
+    menu(at, [
+      { label: "Tocar agora", icon: "play", hint: "troca a fila atual", run: () => loadList(l.id, true) },
+      { label: "Pôr no fim da fila", icon: "plus", run: () => loadList(l.id) },
+      l.edit && "-",
+      l.edit && { label: "Renomear", icon: "edit", run: () => askName("Renomear playlist", l.name, async name => { const r = await emit("playlist:rename", { id: l.id, name }); if (r.error) toast(r.error, "warn"); return !r.error; }) },
+      l.edit && { label: "Atualizar com a fila atual", icon: "refresh", run: async () => { const r = await emit("playlist:save", { id: l.id, name: l.name }); toast(r.error || "Playlist atualizada.", r.error ? "warn" : "ok"); } },
+      l.edit && { label: "Excluir", icon: "trash", danger: true, run: () => modal({ title: "Excluir playlist", sub: esc(l.name), body: `<p style="color:var(--text-2)">Ela some para todo mundo do servidor. Não dá para desfazer.</p><div class="modal-foot"><button class="btn ghost" data-close>Cancelar</button><button class="btn danger" data-go>Excluir</button></div>`,
+        onMount(m, close) { m.querySelector("[data-go]").onclick = async () => { const r = await emit("playlist:delete", { id: l.id }); if (r.error) { toast(r.error, "warn"); return; } close(); toast("Playlist excluída.", "ok"); }; } }) }
+    ]);
+  }
+  const askName = (title, value, save) => modal({ title, body: `<label class="field"><span>Nome</span><input data-n maxlength="40" value="${esc(value)}"></label><div class="modal-foot"><button class="btn ghost" data-close>Cancelar</button><button class="btn primary" data-go>Salvar</button></div>`,
+    onMount(m, close) { const i = m.querySelector("[data-n]"), go = async () => { if (await save(i.value.trim())) close(); }; m.querySelector("[data-go]").onclick = go; i.addEventListener("keydown", e => { if (e.key === "Enter") go(); }); i.focus(); i.select(); } });
+  function setTab(t) {
+    tab = t;
+    $$("[data-mstab]", el).forEach(b => { b.classList.toggle("on", b.dataset.mstab === t); b.setAttribute("aria-selected", b.dataset.mstab === t); });
+    $$("[data-pane]", el).forEach(p => p.classList.toggle("hidden", p.dataset.pane !== t));
+    if (t === "lists") { drawLists(); loadLists(); }
+  }
+  const results = q(".ms-results");
+  const add = async (ref, swap) => { const r = await emit("music:add", { ref, swap }); if (r.error) { toast(r.error, "warn"); return false; } if (r.queued) toast("Adicionada à fila.", "ok", 1800); return true; };
+  function showResults(r, swap) {
+    results.innerHTML = `<div class="ms-rh"><b>${r.from ? `Escolha a versão de “${esc(r.from)}”` : "Escolha a música"}</b><button class="icon-btn" type="button" data-rx aria-label="Fechar resultados">${ic("x", "sm")}</button></div>` + r.results.map(x => `<button type="button" data-r="${esc(x.id)}"><img src="${esc(x.thumb)}" alt="" referrerpolicy="no-referrer"><span><b>${esc(x.title)}</b><small>${esc(x.channel)}</small></span></button>`).join("");
+    results._swap = swap;
+    results.classList.remove("hidden");
+  }
+  async function search(text, swap) {
+    if (!S.musicSearch) { toast("A busca por nome ainda não está ligada. Cole o link da música do YouTube ou do Spotify.", "warn", 6000); return false; }
+    const r = await emit("music:search", { q: text });
+    if (r.error) { toast(r.error, "warn", 7000); return false; }
+    if (!r.results.length) { toast("Nada encontrado com esse nome.", "warn"); return false; }
+    showResults(r, swap);
+    return true;
+  }
+  q(".ms-add").addEventListener("submit", async e => {
     e.preventDefault();
-    const inp = e.target.querySelector("input"), uri = spUri(inp.value), s = st();
-    if (!uri) { toast("Cole um link do Spotify (música, álbum, playlist ou podcast).", "warn"); return; }
-    if (!s) return;
-    inp.value = "";
-    spMeta(uri);
-    if (!s.uri) push({ ...s, uri, pos: 0, playing: true });
-    else { push({ ...s, pos: posOf(s), queue: [...(s.queue || []), uri].slice(0, 50) }); toast("Adicionado à fila. 🎧", "ok"); }
+    const inp = q(".ms-add input"), text = inp.value.trim(), ref = musicRef(text), b = q(".ms-add button");
+    if (!text) return;
+    b.classList.add("loading");
+    const ok = await (ref ? add(ref) : /^https?:\/\//i.test(text) ? (toast("Esse link não é do YouTube nem do Spotify.", "warn"), false) : search(text));
+    b.classList.remove("loading");
+    if (ok) { inp.value = ""; if (ref) results.classList.add("hidden"); }
   });
-  el._update = () => sync();
-  el._destroy = () => { alive = false; clearInterval(timer); clearInterval(drift); try { if (ctl) ctl.destroy(); } catch {} };
+  results.addEventListener("click", async e => {
+    if (e.target.closest("[data-rx]")) { results.classList.add("hidden"); return; }
+    const b = e.target.closest("[data-r]");
+    if (b && await add(b.dataset.r, results._swap)) results.classList.add("hidden");
+  });
+  q('[data-pane="lists"]').addEventListener("submit", async e => {
+    e.preventDefault();
+    const i = e.target.querySelector("input"), r = await emit("playlist:save", { name: i.value });
+    if (r.error) { toast(r.error, "warn", 5000); return; }
+    i.value = ""; toast(`Playlist “${r.list.name}” salva.`, "ok");
+  });
+  el.addEventListener("click", e => {
+    const s = st(), t = e.target.closest("[data-mstab]"), b = e.target.closest("[data-ms]"), row = e.target.closest("[data-qid]"), a = e.target.closest("[data-q]"), l = e.target.closest("[data-l]");
+    if (!s) return;
+    if (t) return setTab(t.dataset.mstab);
+    if (l) { const it = lists.find(x => x.id === l.closest("[data-lid]").dataset.lid); if (it) l.dataset.l === "add" ? loadList(it.id) : listMenu(l, it); return; }
+    if (a && row) {
+      const id = row.dataset.qid, i = s.queue.findIndex(x => x.id === id), k = a.dataset.q;
+      return void (k === "up" || k === "down" ? musicOp("reorder", { id, to: i + (k === "up" ? -1 : 1) }) : musicOp(k, { id }));
+    }
+    if (!b) return;
+    const from = s.now && s.now.id, k = b.dataset.ms;
+    if (k === "toggle" && from) musicOp(s.playing ? "pause" : "play", { from });
+    if (k === "skip" && from) musicOp("skip", { from });
+    if (k === "clear") musicOp("clear");
+    if (k === "sp-in") engines.spotify.login();
+    if (k === "sp-out") { engines.spotify.logout(); toast("Conta do Spotify desconectada.", "info"); }
+    if (k === "full" && s.now) search("https://open.spotify.com/" + s.now.ref.split(":").slice(1).join("/"), from);
+  });
+  /* arrastar para reordenar (no celular, as setas) */
+  let drag = "";
+  el.addEventListener("dragstart", e => { const r = e.target.closest && e.target.closest("[data-qid]"); if (r) { drag = r.dataset.qid; e.dataTransfer.effectAllowed = "move"; r.classList.add("drag"); } });
+  el.addEventListener("dragover", e => { if (drag && e.target.closest("[data-qid]")) e.preventDefault(); });
+  el.addEventListener("drop", e => { const r = e.target.closest("[data-qid]"), s = st(); if (!drag || !r || !s) return; e.preventDefault(); musicOp("reorder", { id: drag, to: s.queue.findIndex(x => x.id === r.dataset.qid) }); });
+  el.addEventListener("dragend", () => { drag = ""; $$(".drag", el).forEach(x => x.classList.remove("drag")); });
+  el.addEventListener("pointerdown", () => { if (engines.spotify && engines.spotify.activate) engines.spotify.activate(); });
+  const seek = q(".ms-seek");
+  seek.addEventListener("input", () => { seeking = true; });
+  seek.addEventListener("change", () => { seeking = false; const s = st(); if (s && s.now) musicOp("seek", { from: s.now.id, pos: +seek.value }); });
+  q(".ms-vol").addEventListener("input", e => { store.set("musicVol", +e.target.value); for (const x of Object.values(engines)) x.volume(+e.target.value); });
+  const clock = setInterval(() => {
+    const s = st(), t = s && s.now, e = t && engines[t.source], tm = e ? e.time() : {}, dur = t ? s.dur || tm.dur || 0 : 0;
+    const cur = !t ? 0 : single(t) ? Math.min(posOf(s), dur || Infinity) : tm.pos || 0;
+    if (!seeking) { seek.max = Math.max(1, dur); seek.value = Math.min(cur, dur || cur); }
+    q(".ms-t").textContent = fmtSec(cur); q(".ms-d").textContent = fmtSec(dur);
+  }, 500);
+  const drift = setInterval(sync, 3000);
+  el._update = () => { draw(); sync(); };
+  el._lists = () => { if (tab === "lists") loadLists(); };
+  el._destroy = () => { clearInterval(clock); clearInterval(drift); for (const e of Object.values(engines)) e.destroy(); };
+  draw(); sync();
 }
 
 /* --- Lousa para desenhar junto --- */
@@ -6000,8 +6112,8 @@ function confetti() {
 function updateMini() {
   const el = $("#miniPlayer");
   const uid = S.view !== "stage" && V.channelId ? [...V.watching][0] : null;
-  const st = uid && S.voice.get(uid), p = uid && peerByUser(uid);
-  const stream = st && st.screen && p ? p.streams.get(st.screen) : null;
+  const st = uid && S.voice.get(uid);
+  const stream = st && st.screen ? Rede.stream(uid, st.screen) : null;
   if (!stream || !stream.getVideoTracks().some(t => t.readyState === "live")) {
     if (!el.classList.contains("hidden")) { const v = el.querySelector("video"); if (v) v.srcObject = null; el.innerHTML = ""; el.classList.add("hidden"); }
     return;
@@ -6458,6 +6570,7 @@ function shareModal() {
       <div class="qgrid" style="margin-top:8px">${Object.entries(QUALITY).map(([k, v]) => `<button type="button" class="qopt${k === q ? " on" : ""}" data-q="${k}">${v.tag ? `<span class="tag">${v.tag}</span>` : ""}<b>${v.label}</b><small>${v.sub}</small></button>`).join("")}</div>
       <span class="label">Otimizar para</span>
       <div style="margin:8px 0 6px">
+        <label class="radio-card${mode === "auto" ? " on" : ""}">${ic("sparkles")}<span><b>Automático</b><small>Economiza internet com a tela parada e sobe os quadros quando algo se mexe</small></span><input type="radio" name="sm" value="auto" ${mode === "auto" ? "checked" : ""}></label>
         <label class="radio-card${mode === "detail" ? " on" : ""}">${ic("monitor")}<span><b>Texto e detalhes</b><small>Código, documentos e slides — prioriza nitidez</small></span><input type="radio" name="sm" value="detail" ${mode === "detail" ? "checked" : ""}></label>
         <label class="radio-card${mode === "motion" ? " on" : ""}">${ic("play")}<span><b>Movimento</b><small>Jogos e vídeos — prioriza fluidez</small></span><input type="radio" name="sm" value="motion" ${mode === "motion" ? "checked" : ""}></label>
       </div>
@@ -7697,6 +7810,8 @@ function wire() {
       if (micDead()) { V.micTry = 0; healMic(0); }
     }
   });
+  window.addEventListener("online", onNetChange);
+  if (navigator.connection && navigator.connection.addEventListener) navigator.connection.addEventListener("change", onNetChange);
   if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) navigator.mediaDevices.addEventListener("devicechange", onDeviceChange);
   if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", e => {
     if (e.data && e.data.type === "open") openFromUrl(e.data.url);
