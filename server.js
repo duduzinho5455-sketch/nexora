@@ -858,6 +858,7 @@ const meView = u => ({ ...pubUser(u), statusPref: u.status || "online", email: m
   accent: rankOf(u) >= NEED.accent && u.accent ? u.accent : null, accentSaved: u.accent || null, ringPref: u.ring || "",
   msgMax: MSG_MAX[rankOf(u)] });
 const { createGuard, waitText } = require("./lib/tentativas");
+const { createDiscord, usernameFrom } = require("./lib/discord");
 const loginGuard = createGuard();          // senha errada: espera crescente por IP + conta
 setInterval(() => loginGuard.sweep(), 10 * 60e3).unref();
 
@@ -957,6 +958,56 @@ async function handleAuth(req, res, kind) {
     if (e instanceof HttpError) return sendJson(res, e.status, { error: e.message });
     throw e;
   }
+}
+
+/* Entrar com Discord: /auth/discord (ida) → /auth/discord/callback (volta) → /?dc=<ticket> → POST /api/login/discord */
+const DISCORD_SITES = ["https://auryxnexos.com.br", "https://nexora-ujw6.onrender.com"];
+const discord = createDiscord();
+function discordRedirect(res, where) { res.writeHead(302, { location: where, "cache-control": "no-store" }); res.end(); }
+function discordUserOf(id) { return Object.values(db.users).find(x => x.discord && x.discord.id === id) || null; }
+async function handleDiscordStart(req, res) {
+  const base = "https://" + String(req.headers.host || "").toLowerCase();
+  const r = discord.start(base, DISCORD_SITES);
+  if (r.error) return discordRedirect(res, "/?dc=indisponivel");
+  discordRedirect(res, r.url);
+}
+async function handleDiscordCallback(req, res, u) {
+  const s = discord.takeState(u.searchParams.get("state"));
+  const code = u.searchParams.get("code");
+  if (!s || !code || u.searchParams.get("error")) return discordRedirect(res, "/?dc=cancelado");
+  if (s.base !== "https://" + String(req.headers.host || "").toLowerCase()) return discordRedirect(res, "/?dc=erro");
+  const d = await discord.exchange(code, s.base);
+  if (!d) return discordRedirect(res, "/?dc=erro");
+  let user = discordUserOf(d.id);
+  if (!user && d.email && byEmail.has(d.email)) {
+    // mesma pessoa de uma conta com e-mail confirmado: vincula (o Discord confirmou o e-mail)
+    const other = db.users[byEmail.get(d.email)];
+    if (other && other.emailVerified && !other.discord) { other.discord = { id: d.id, name: d.name }; user = other; }
+  }
+  if (!user) {
+    if (db.settings.regOpen === false) return discordRedirect(res, "/?dc=fechado");
+    const username = usernameFrom(d.username || d.name, k => byName.has(k) || ADMIN_SET.has(k) || /^aury([ _.-]?(ia|ai|bot))?$/.test(k));
+    const email = d.email && !byEmail.has(d.email) ? d.email : "";
+    const salt = crypto.randomBytes(16).toString("hex");
+    user = { id: newId(), username, email, emailVerified: !!email, needVerify: false, color: pick(COLORS), avatar: "", about: "", status: "online",
+      salt, hash: crypto.randomBytes(64).toString("hex"), created: Date.now(), discord: { id: d.id, name: d.name } };
+    db.users[user.id] = user;
+    byName.set(username.toLowerCase(), user.id);
+    if (email) byEmail.set(email, user.id);
+  }
+  if (user.banned) return discordRedirect(res, "/?dc=banido");
+  save();
+  discordRedirect(res, "/?dc=" + discord.makeTicket(user.id));
+}
+async function handleDiscordLogin(req, res) {
+  let body = {};
+  try { body = await readJson(req); } catch { return sendJson(res, 400, { error: "Requisição inválida." }); }
+  const id = discord.takeTicket(body.ticket);
+  const user = id ? db.users[id] : null;
+  if (!user) return sendJson(res, 401, { error: "Essa entrada expirou. Clique em Entrar com Discord de novo." });
+  if (user.banned) return sendJson(res, 403, { error: `Sua conta foi suspensa pela equipe da Auryx.${user.banned.reason ? " Motivo: " + user.banned.reason : ""}` });
+  const token = newSession(req, res, user);
+  sendJson(res, 200, { token });
 }
 
 async function handleAccountApi(req, res, route) {
@@ -1436,6 +1487,9 @@ const server = http.createServer(async (req, res) => {
     if (pathname === "/health") return sendJson(res, 200, { ok: true, users: Object.keys(db.users).length, online: online.size, voice: voice.size });
     if (req.method === "POST" && pathname === "/api/register") return await handleAuth(req, res, "register");
     if (req.method === "POST" && pathname === "/api/login") return await handleAuth(req, res, "login");
+    if (req.method === "POST" && pathname === "/api/login/discord") return await handleDiscordLogin(req, res);
+    if (req.method === "GET" && pathname === "/auth/discord") return await handleDiscordStart(req, res);
+    if (req.method === "GET" && pathname === "/auth/discord/callback") return await handleDiscordCallback(req, res, u);
     if (req.method === "POST" && pathname === "/api/upload") return await handleUpload(req, res);
     const acct = /^\/api\/account\/(verify|resend|cookie|forgot|reset)$/.exec(pathname);
     if (req.method === "POST" && acct) return await handleAccountApi(req, res, acct[1]);

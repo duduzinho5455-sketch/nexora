@@ -1,7 +1,7 @@
 /* Auryx Nexos — service worker
    Guarda só a "casca" do app (HTML, CSS, JS, ícones) para abrir rápido.
    Mensagens, login e voz sempre vão direto para o servidor. */
-const CACHE = "auryx-v25";
+const CACHE = "auryx-v26";
 const SHELL = ["/", "/style.css", "/app.js", "/midia.js", "/socket.io/socket.io.min.js", "/manifest.webmanifest", "/fontes/figtree.woff2", "/fontes/unbounded.woff2", "/icons/icon-192.png", "/icons/icon-512.png"];
 const cacheable = p => SHELL.includes(p) || p.startsWith("/icons/") || p.startsWith("/vendor/") || p === "/noise-worklet.js";
 
@@ -42,7 +42,7 @@ self.addEventListener("fetch", e => {
   if (url.origin !== location.origin) return;
   const p = url.pathname;
   // dados ao vivo, login, arquivos privados e o agente: sempre direto no servidor
-  if ((p.startsWith("/socket.io") && p !== "/socket.io/socket.io.min.js") || p.startsWith("/api/") || p.startsWith("/f/") || p === "/health" || p.startsWith("/agente/")) return;
+  if ((p.startsWith("/socket.io") && p !== "/socket.io/socket.io.min.js") || p.startsWith("/api/") || p.startsWith("/f/") || p === "/health" || p.startsWith("/agente/") || p.startsWith("/auth/")) return;   // entrar com Discord: sempre direto no servidor
   if (req.mode === "navigate" && /^\/(site|baixar|download|sobre|vip-gratis|privacidade)\/?$/.test(p)) return;   // site de apresentação: sempre do servidor
   if (p.startsWith("/jogos/")) return;   // jogos: páginas próprias, sempre do servidor
   if (p === "/spotify-callback.html" || p === "/ads.txt") return;   // volta do login do Spotify: sempre do servidor

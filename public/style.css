@@ -337,8 +337,8 @@ a:hover { text-decoration: underline; }
 .only-mobile { display: none !important; }
 
 .view { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
-.view.enter { animation: viewIn .28s var(--ease); }
-@keyframes viewIn { from { transform: translateY(6px); } }
+.view.enter { animation: viewIn .22s var(--ease) both; will-change: opacity, transform; }
+@keyframes viewIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 
 /* ---------- mensagens ---------- */
 .messages { flex: 1; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
@@ -1784,3 +1784,10 @@ html.aurys .rail-item.home .srv-icon { box-shadow: 0 0 0 2px color-mix(in srgb, 
   .padp-row { flex-wrap: wrap; }
   .padp-btns { width: 100%; justify-content: flex-end; }
 }
+
+/* Entrar com Discord (tela de login) */
+.auth-ou { display: flex; align-items: center; gap: 12px; margin: 16px 0 12px; color: var(--muted); font-size: 12.5px; }
+.auth-ou::before, .auth-ou::after { content: ""; flex: 1; height: 1px; background: var(--line, rgba(255,255,255,.12)); }
+.btn.discord { background: #5865f2; color: #fff; text-decoration: none; display: flex; align-items: center; justify-content: center; border-radius: 12px; }
+.btn.discord:hover { background: #4752c4; }
+.btn.discord:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }

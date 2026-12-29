@@ -64,6 +64,8 @@ Sem `DATABASE_URL`, tudo fica em `data/nexora.json` (só para testes locais).
 | `MEM_LIMIT_MB` | Memória do plano do Render, para o alerta de memória (padrão 512) | Opcional |
 | `DB_LIMIT_GB` | Tamanho do banco, para o alerta de espaço (Neon grátis = 0,5) | Opcional |
 | `YOUTUBE_API_KEY` | Buscar música pelo nome. Sem ela, o player avisa e aceita só links | Opcional |
+| `DISCORD_CLIENT_ID` | ID do app no Discord Developer Portal. Liga o botão "Entrar com Discord" | Opcional |
+| `DISCORD_CLIENT_SECRET` | Segredo do app no Discord (só no Render, nunca no código) | Opcional |
 | `SPOTIFY_CLIENT_ID` | "Conectar minha conta" do Spotify (música inteira para Premium). Sem ela, o player mostra a prévia | Opcional |
 | `STEAM_API_KEY` | "Jogando X" | Opcional |
 
@@ -233,3 +235,11 @@ A pessoa assiste a um anúncio com recompensa do Google AdSense e ganha horas de
 ## Atualização obrigatória
 
 Quando o servidor sobe com uma versão nova, o app aberto trava com "Atualização obrigatória" e se atualiza sozinho (30 s para quem está em call, que volta para a mesma sala). O aviso com as novidades é fixado por `runUpdate()` no `server.js` e aparece uma vez para cada pessoa.
+
+## Entrar com Discord
+
+No Discord Developer Portal, em OAuth2 › Redirects, cadastre as duas adresses do site:
+- `https://auryxnexos.com.br/auth/discord/callback`
+- `https://nexora-ujw6.onrender.com/auth/discord/callback`
+
+Escopos pedidos: `identify` e `email`. Uma conta Discord com e-mail confirmado vira a mesma conta da Auryx se o e-mail já existir e estiver confirmado. Contas novas recebem nome de usuário a partir do nome do Discord. Se o cadastro estiver fechado no ADM, quem não tem conta é avisado.

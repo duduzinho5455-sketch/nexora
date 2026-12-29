@@ -886,9 +886,10 @@ function setView(view) {
   $("#app").dataset.view = view;
   for (const [k, sel] of Object.entries(VIEWS)) $(sel).classList.toggle("hidden", k !== view);
   const el = $(VIEWS[view]);
-  if (changed || view === "chat") {
+  // a animação só toca quando a tela muda de verdade: trocar de canal ou re-desenhar não pisca a tela
+  if (changed) {
     el.classList.remove("enter"); void el.offsetWidth; el.classList.add("enter");
-    clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove("enter"), 450);
+    clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove("enter"), 260);
   }
   $("#app").classList.remove("drawer", "show-members");
   closeMention();
@@ -8088,7 +8089,27 @@ function boot() {
   $("#authForm").addEventListener("click", e => { const a = e.target.closest("[data-auth]"); if (a) { e.preventDefault(); authLink(a.dataset.auth); } });
   setAuthMode("login");
   wire();
+  // volta do Discord: o servidor manda ?dc=<entrada de uso único> ou um código de erro
+  const dc = new URLSearchParams(location.search).get("dc");
+  if (dc) history.replaceState(null, "", "/");
+  if (dc && /^[A-Za-z0-9_-]{20,100}$/.test(dc)) return entrarComDiscord(dc);
+  if (dc && DC_MSG[dc]) return showAuth(DC_MSG[dc]);
   if (S.token) connect(); else showAuth();
+}
+const DC_MSG = {
+  cancelado: "Você cancelou a entrada com o Discord.",
+  erro: "Não consegui entrar com o Discord. Tente de novo.",
+  indisponivel: "Entrar com o Discord ainda não está ligado nesta Auryx.",
+  fechado: "Os cadastros estão fechados no momento. Tente mais tarde.",
+  banido: "Sua conta foi suspensa pela equipe da Auryx.",
+};
+async function entrarComDiscord(ticket) {
+  try {
+    const r = await fetch("/api/login/discord", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ticket }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.token) throw new Error(j.error || "Não consegui entrar com o Discord. Tente de novo.");
+    S.token = j.token; store.set("token", j.token); connect();
+  } catch (e) { showAuth(e.message); }
 }
 // Nunca deixar a tela de carregamento presa: se algo falhar ou o servidor demorar, mostra o login.
 // Logado e o servidor demorando (ele "dorme" no plano grátis do Render): avisa na tela de abertura e continua tentando.
