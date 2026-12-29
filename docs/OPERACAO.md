@@ -238,8 +238,10 @@ Quando o servidor sobe com uma versão nova, o app aberto trava com "Atualizaç�
 
 ## Entrar com Discord
 
-No Discord Developer Portal, em OAuth2 › Redirects, cadastre as duas adresses do site:
+No Discord Developer Portal, em OAuth2 › Redirects, cadastre os dois endereços do site:
 - `https://auryxnexos.com.br/auth/discord/callback`
 - `https://nexora-ujw6.onrender.com/auth/discord/callback`
 
-Escopos pedidos: `identify` e `email`. Uma conta Discord com e-mail confirmado vira a mesma conta da Auryx se o e-mail já existir e estiver confirmado. Contas novas recebem nome de usuário a partir do nome do Discord. Se o cadastro estiver fechado no ADM, quem não tem conta é avisado.
+Escopos pedidos: `identify` e `email`. O botão só aparece com as duas variáveis configuradas, e só no navegador (os apps de PC e Android abririam o Discord fora do app). Para usar os apps, quem entrou pelo Discord cria uma senha em "Esqueci a senha".
+
+Se o e-mail já for de uma conta da Auryx, ela é vinculada só quando o e-mail está confirmado dos dois lados. Contas de ADM e Moderador nunca são vinculadas e entram com senha. Com os cadastros fechados, quem não tem conta é avisado.

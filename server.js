@@ -536,6 +536,7 @@ const PLANS = {
     benefits: ["Tudo do Pro", "Insígnia Max 👑 exclusiva", "Efeitos e partículas no perfil (aurora, neon, fogo, galáxia, sakura…)", "Molduras exclusivas (ouro, aurora)", "Mensagens de até 10.000 caracteres", "Aury, a IA: 500 mensagens por dia", "Arquivos de até 50 MB", "Prioridade no atendimento"] }
 };
 const PLAN_DAYS = 30;
+const PLAN_FOREVER = Date.UTC(2099, 11, 31, 12);   // plano permanente (o app mostra "Permanente")
 // ciclos de cobrança: m = mensal, q = trimestral (3 meses pagos de uma vez, mais barato)
 const CYCLES = { m: { days: 30, months: 1, name: "Mensal" }, q: { days: 90, months: 3, name: "Trimestral" } };
 const cycleOf = c => (CYCLES[c] ? c : "m");
@@ -965,44 +966,53 @@ const DISCORD_SITES = ["https://auryxnexos.com.br", "https://nexora-ujw6.onrende
 const discord = createDiscord();
 function discordRedirect(res, where) { res.writeHead(302, { location: where, "cache-control": "no-store" }); res.end(); }
 function discordUserOf(id) { return Object.values(db.users).find(x => x.discord && x.discord.id === id) || null; }
-async function handleDiscordStart(req, res) {
-  const base = "https://" + String(req.headers.host || "").toLowerCase();
-  const r = discord.start(base, DISCORD_SITES);
+const dcNonce = req => (/(?:^|;\s*)ax_dc=([A-Za-z0-9_-]{20,100})/.exec(String(req.headers.cookie || "")) || [])[1] || "";
+const dcCookie = (res, v, age) => res.setHeader("set-cookie", `ax_dc=${v}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${age}`);
+function handleDiscordStart(req, res) {
+  if (limited("dc:" + clientIp(req))) return discordRedirect(res, "/?dc=muitas");
+  const r = discord.start("https://" + String(req.headers.host || "").toLowerCase(), DISCORD_SITES);
   if (r.error) return discordRedirect(res, "/?dc=indisponivel");
+  dcCookie(res, r.nonce, 660);
   discordRedirect(res, r.url);
 }
 async function handleDiscordCallback(req, res, u) {
-  const s = discord.takeState(u.searchParams.get("state"));
+  const nonce = dcNonce(req), s = discord.takeState(u.searchParams.get("state"), nonce);
   const code = u.searchParams.get("code");
-  if (!s || !code || u.searchParams.get("error")) return discordRedirect(res, "/?dc=cancelado");
-  if (s.base !== "https://" + String(req.headers.host || "").toLowerCase()) return discordRedirect(res, "/?dc=erro");
+  if (u.searchParams.get("error")) return discordRedirect(res, "/?dc=cancelado");
+  if (!s || !code || s.base !== "https://" + String(req.headers.host || "").toLowerCase()) return discordRedirect(res, "/?dc=erro");
   const d = await discord.exchange(code, s.base);
   if (!d) return discordRedirect(res, "/?dc=erro");
   let user = discordUserOf(d.id);
-  if (!user && d.email && byEmail.has(d.email)) {
-    // mesma pessoa de uma conta com e-mail confirmado: vincula (o Discord confirmou o e-mail)
-    const other = db.users[byEmail.get(d.email)];
-    if (other && other.emailVerified && !other.discord) { other.discord = { id: d.id, name: d.name }; user = other; }
-  }
   if (!user) {
-    if (db.settings.regOpen === false) return discordRedirect(res, "/?dc=fechado");
-    const username = usernameFrom(d.username || d.name, k => byName.has(k) || ADMIN_SET.has(k) || /^aury([ _.-]?(ia|ai|bot))?$/.test(k));
-    const email = d.email && !byEmail.has(d.email) ? d.email : "";
-    const salt = crypto.randomBytes(16).toString("hex");
-    user = { id: newId(), username, email, emailVerified: !!email, needVerify: false, color: pick(COLORS), avatar: "", about: "", status: "online",
-      salt, hash: crypto.randomBytes(64).toString("hex"), created: Date.now(), discord: { id: d.id, name: d.name } };
-    db.users[user.id] = user;
-    byName.set(username.toLowerCase(), user.id);
-    if (email) byEmail.set(email, user.id);
+    // e-mail confirmado é obrigatório: é por ele que a pessoa cria uma senha e recupera a conta
+    if (!d.email) return discordRedirect(res, "/?dc=sememail");
+    const other = db.users[byEmail.get(d.email)];
+    if (other) {
+      // conta que já existe: só vincula se o e-mail foi confirmado aqui também. Conta de ADM nunca é vinculada sozinha.
+      if (isAdmin(other) || isMod(other)) return discordRedirect(res, "/?dc=equipe");
+      if (!other.emailVerified || other.discord) return discordRedirect(res, "/?dc=emailuso");
+      other.discord = { id: d.id, name: d.name };
+      user = other;
+    } else {
+      if (db.settings.regOpen === false) return discordRedirect(res, "/?dc=fechado");
+      const username = usernameFrom(d.username || d.name, k => byName.has(k) || ADMIN_SET.has(k) || /^aury([ _.-]?(ia|ai|bot))?$/.test(k));
+      // senha aleatória que ninguém sabe: para ter uma, a pessoa usa "Esqueci a senha"
+      user = { id: newId(), username, email: d.email, emailVerified: true, needVerify: true, color: pick(COLORS), avatar: "", about: "", status: "online",
+        salt: crypto.randomBytes(16).toString("hex"), hash: crypto.randomBytes(64).toString("hex"), created: Date.now(), discord: { id: d.id, name: d.name } };
+      db.users[user.id] = user;
+      byName.set(username.toLowerCase(), user.id);
+      byEmail.set(d.email, user.id);
+    }
+    save();
   }
   if (user.banned) return discordRedirect(res, "/?dc=banido");
-  save();
-  discordRedirect(res, "/?dc=" + discord.makeTicket(user.id));
+  discordRedirect(res, "/?dc=" + discord.makeTicket(user.id, nonce));
 }
 async function handleDiscordLogin(req, res) {
+  if (limited("dc:" + clientIp(req))) return sendJson(res, 429, { error: "Muitas tentativas. Aguarde um minuto." });
   let body = {};
   try { body = await readJson(req); } catch { return sendJson(res, 400, { error: "Requisição inválida." }); }
-  const id = discord.takeTicket(body.ticket);
+  const id = discord.takeTicket(body && body.ticket, dcNonce(req));
   const user = id ? db.users[id] : null;
   if (!user) return sendJson(res, 401, { error: "Essa entrada expirou. Clique em Entrar com Discord de novo." });
   if (user.banned) return sendJson(res, 403, { error: `Sua conta foi suspensa pela equipe da Auryx.${user.banned.reason ? " Motivo: " + user.banned.reason : ""}` });
@@ -1488,6 +1498,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && pathname === "/api/register") return await handleAuth(req, res, "register");
     if (req.method === "POST" && pathname === "/api/login") return await handleAuth(req, res, "login");
     if (req.method === "POST" && pathname === "/api/login/discord") return await handleDiscordLogin(req, res);
+    if (req.method === "GET" && pathname === "/api/login/discord") return sendJson(res, 200, { on: discord.enabled() });
     if (req.method === "GET" && pathname === "/auth/discord") return await handleDiscordStart(req, res);
     if (req.method === "GET" && pathname === "/auth/discord/callback") return await handleDiscordCallback(req, res, u);
     if (req.method === "POST" && pathname === "/api/upload") return await handleUpload(req, res);
@@ -3827,6 +3838,16 @@ loadDb().then(async () => {
       save();
     }
   } catch (e) { console.error("Migração MOD:", e); }
+  // conta do dono: Max permanente (uma vez só; se a conta ainda não existir, tenta de novo no próximo boot)
+  try {
+    const M = "2026-12-dono-max", o = db.users[byName.get(OWNER)];
+    if (!db.migrations.includes(M) && o) {
+      o.plan = { tier: "max", since: Date.now(), until: PLAN_FOREVER, order: "", by: o.id };
+      db.migrations.push(M);
+      db.audit.push({ at: Date.now(), admin: "", action: "plan:grant", target: o.id, details: { tier: "max", reason: "Conta do dono: permanente" } });
+      save();
+    }
+  } catch (e) { console.error("Migração do plano do dono:", e); }
   // depois da transferência, regrava algumas vezes: a instância antiga (vazia) pode gravar por cima ao ser desligada
   if (migratedAt) for (const t of [20e3, 60e3, 120e3, 300e3]) setTimeout(save, t).unref();
   setInterval(adSweep, 60e3).unref();

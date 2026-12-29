@@ -114,6 +114,7 @@ const LOGO = () => { const id = "axg" + (++logoN); return `<svg viewBox="0 0 48 
 
 const DESKTOP = window.nexoraDesktop || null;
 const ANDROID = window.AuryxAndroid || null;   // ponte do app Android (tela nativa, chamada em segundo plano, avisos)
+const PLAN_FOREVER = Date.UTC(2090, 0, 1);   // vencimento depois disso = plano permanente
 const ANDROID_URL = "https://github.com/duduzinho5455-sketch/nexora/releases/download/android/Auryx-Nexos.apk";
 const DESKTOP_URL = "https://github.com/duduzinho5455-sketch/nexora/releases/latest/download/Auryx-Nexos-Setup.exe";
 let installPrompt = null;
@@ -986,11 +987,11 @@ function renderPremium() {
   const sub = mine && mine.ad
     ? `<div class="sub-card sub-plus"><div class="sub-top"><span class="sub-emo">💠</span><div><small>VIP grátis, ganho com anúncios</small><b>Ativo até ${hm(mine.until)}</b></div></div><p>Nele a Aury responde até 15 mensagens por dia. Assinando, são 60 e o VIP dura o mês inteiro.</p></div>`
     : mine
-    ? `<div class="sub-card sub-${esc(mine.tier)}"><div class="sub-top"><span class="sub-emo">${EMO[mine.tier] || "💠"}</span><div><small>Sua assinatura</small><b>${esc(PLAN_NAME[mine.tier] || "")} <span class="ost st-ok">ativa</span></b></div><div class="sub-left"><b>${left}</b><small>${left === 1 ? "dia restante" : "dias restantes"}</small></div></div>
+    ? `<div class="sub-card sub-${esc(mine.tier)}"><div class="sub-top"><span class="sub-emo">${EMO[mine.tier] || "💠"}</span><div><small>Sua assinatura</small><b>${esc(PLAN_NAME[mine.tier] || "")} <span class="ost st-ok">ativa</span></b></div>${mine.until > PLAN_FOREVER ? "" : `<div class="sub-left"><b>${left}</b><small>${left === 1 ? "dia restante" : "dias restantes"}</small></div>`}</div>
         <div class="sub-bar"><i style="width:${pct}%"></i></div>
-        <div class="sub-dates"><span>Ativada em <b>${mine.since ? fmtDate(mine.since) : "—"}</b></span><span>Vence em <b>${fmtDate(mine.until)}</b></span></div>
+        <div class="sub-dates"><span>Ativada em <b>${mine.since ? fmtDate(mine.since) : "—"}</b></span><span>${mine.until > PLAN_FOREVER ? "<b>Permanente</b>" : `Vence em <b>${fmtDate(mine.until)}</b>`}</span></div>
         ${left <= 3 ? `<div class="sub-warn">${ic("info", "sm")} Vence logo! Renove para não perder os benefícios — os dias novos somam aos que faltam.</div>` : ""}
-        <div class="sub-acts"><button class="btn primary" data-act="buy-plan" data-tier="${esc(mine.tier)}" data-cycle="m">${ic("gem", "sm")}Renovar +30 dias</button><button class="btn" data-act="buy-plan" data-tier="${esc(mine.tier)}" data-cycle="q">+90 dias (trimestral)</button><small>Sem cobrança automática: o plano só renova quando você paga. Para cancelar, é só não renovar.</small></div></div>`
+        ${mine.until > PLAN_FOREVER ? "" : `<div class="sub-acts"><button class="btn primary" data-act="buy-plan" data-tier="${esc(mine.tier)}" data-cycle="m">${ic("gem", "sm")}Renovar +30 dias</button><button class="btn" data-act="buy-plan" data-tier="${esc(mine.tier)}" data-cycle="q">+90 dias (trimestral)</button><small>Sem cobrança automática: o plano só renova quando você paga. Para cancelar, é só não renovar.</small></div>`}</div>`
     : `<div class="sub-card sub-none"><div class="sub-top"><span class="sub-emo">✨</span><div><small>Sua assinatura</small><b>${last ? `${esc(PLAN_NAME[last.tier] || "")} <span class="ost st-bad">vencida em ${fmtDate(last.until)}</span>` : "Você ainda não assina"}</b></div></div><p>${last ? "Seus benefícios estão pausados, mas nada foi apagado: renove e tudo volta como estava." : "Escolha um plano abaixo. A partir de <b>R$ 5,99 por mês</b>, sem fidelidade."}</p></div>`;
   root.innerHTML = `<div class="page premium">
     <div class="hero prem-hero"><h1>${ic("gem", "lg")} Auryx VIP</h1><p>Apoie a Auryx Nexos e ganhe insígnia, perfil turbinado, a Aury (IA) e arquivos maiores. Pagamento por Pix, sem cartão e sem renovação automática.</p></div>
@@ -1277,7 +1278,7 @@ async function renderAdmin(soft) {
     const list = body.querySelector("[data-ulist]");
     const r = await emit("admin:users", { q: S.adminQ || "" });
     if (r.error) { list.innerHTML = esc(r.error); return; }
-    list.innerHTML = r.users.map(u => `<div class="adm-user">${avatar(u, 36)}<div class="who" data-act="admin-user" data-uid="${u.id}" role="button" tabindex="0" style="cursor:pointer" data-tip="Ver ficha completa"><b>${esc(u.username)}${u.admin ? ` <span class="ost st-rev">ADM</span>` : ""}</b><small>${esc(u.email || "sem e-mail")}${u.email && !u.emailVerified ? " (não confirmado)" : ""}</small></div><div>${u.plan ? `<span class="ost st-ok">${esc(PLAN_NAME[u.plan])}</span><small style="display:block;color:var(--muted)">até ${fmtDate(u.until)}</small>` : `<small style="color:var(--muted)">sem plano</small>`}</div><div class="ao-acts">${u.banned ? `<span class="ost st-bad" data-tip="${esc(u.banned.reason || "sem motivo")}">Suspensa</span>` : ""}${u.admin ? "" : `<button class="btn sm" data-act="admin-pass" data-uid="${u.id}" data-name="${esc(u.username)}">🔑 Senha</button>`}${sup && !u.admin && !u.banned ? `<button class="btn sm" data-act="admin-adm-set" data-uid="${u.id}" data-on="1" data-name="${esc(u.username)}">🛡️ Tornar ADM</button>` : ""}<button class="btn sm" data-act="admin-grant" data-uid="${u.id}" data-name="${esc(u.username)}">Dar plano</button>${u.plan ? `<button class="btn sm danger" data-act="admin-revoke" data-uid="${u.id}" data-name="${esc(u.username)}">Revogar</button>` : ""}${u.admin ? "" : u.banned ? `<button class="btn sm green" data-act="admin-unban" data-uid="${u.id}" data-name="${esc(u.username)}">Reativar conta</button>` : `<button class="btn sm danger" data-act="admin-ban" data-uid="${u.id}" data-name="${esc(u.username)}">Suspender</button>`}</div></div>`).join("") || `<p style="color:var(--muted)">Ninguém encontrado.</p>`;
+    list.innerHTML = r.users.map(u => `<div class="adm-user">${avatar(u, 36)}<div class="who" data-act="admin-user" data-uid="${u.id}" role="button" tabindex="0" style="cursor:pointer" data-tip="Ver ficha completa"><b>${esc(u.username)}${u.admin ? ` <span class="ost st-rev">ADM</span>` : ""}</b><small>${esc(u.email || "sem e-mail")}${u.email && !u.emailVerified ? " (não confirmado)" : ""}</small></div><div>${u.plan ? `<span class="ost st-ok">${esc(PLAN_NAME[u.plan])}</span><small style="display:block;color:var(--muted)">${u.until > PLAN_FOREVER ? "permanente" : "até " + fmtDate(u.until)}</small>` : `<small style="color:var(--muted)">sem plano</small>`}</div><div class="ao-acts">${u.banned ? `<span class="ost st-bad" data-tip="${esc(u.banned.reason || "sem motivo")}">Suspensa</span>` : ""}${u.admin ? "" : `<button class="btn sm" data-act="admin-pass" data-uid="${u.id}" data-name="${esc(u.username)}">🔑 Senha</button>`}${sup && !u.admin && !u.banned ? `<button class="btn sm" data-act="admin-adm-set" data-uid="${u.id}" data-on="1" data-name="${esc(u.username)}">🛡️ Tornar ADM</button>` : ""}<button class="btn sm" data-act="admin-grant" data-uid="${u.id}" data-name="${esc(u.username)}">Dar plano</button>${u.plan ? `<button class="btn sm danger" data-act="admin-revoke" data-uid="${u.id}" data-name="${esc(u.username)}">Revogar</button>` : ""}${u.admin ? "" : u.banned ? `<button class="btn sm green" data-act="admin-unban" data-uid="${u.id}" data-name="${esc(u.username)}">Reativar conta</button>` : `<button class="btn sm danger" data-act="admin-ban" data-uid="${u.id}" data-name="${esc(u.username)}">Suspender</button>`}</div></div>`).join("") || `<p style="color:var(--muted)">Ninguém encontrado.</p>`;
   } else if (tab === "servers") {
     const f = S.adminSrvF || "active";
     body.innerHTML = `<div class="adm-games-head"><div class="chips"><button class="chip${f === "active" ? " on" : ""}" data-act="admin-srv-f" data-f="active">Ativos</button><button class="chip${f === "blocked" ? " on" : ""}" data-act="admin-srv-f" data-f="blocked">🔒 Bloqueados <b data-bcount></b></button></div><form class="add-box" data-ssearch style="flex:1;max-width:380px"><input placeholder="Buscar servidor ou dono" value="${esc(S.adminSrvQ || "")}"><button class="btn primary">Buscar</button></form></div><div data-slist><p style="color:var(--muted)">Carregando…</p></div>`;
@@ -1403,7 +1404,7 @@ async function adminUserCard(uid) {
     title: esc(u.username), sub: `${u.admin ? "ADM · " : ""}conta criada em ${fmtDate(u.created)}`, cls: "wide",
     body: `<div class="uc-head">${avatar(u, 64, true)}<div><b>${esc(u.username)}</b><small>${esc(u.email || "sem e-mail")} ${u.email ? (u.emailVerified ? '<span class="ost st-ok">confirmado</span>' : '<span class="ost st-pend">não confirmado</span>') : ""}</small><small>${r.online ? '<span class="ost st-ok">online agora</span>' : "offline"} · ${r.friends} amigos · ${r.ai} mensagens com a Aury</small>${u.banned ? `<small><span class="ost st-bad">suspensa</span> ${esc(u.banned.reason || "")}</small>` : ""}</div></div>
       <div class="uc-grid">
-        <div><span class="label">Plano</span><p>${u.plan ? `<b>${esc(PLAN_NAME[u.plan])}</b> até ${fmtDate(u.planUntil)}` : "Sem plano"}</p></div>
+        <div><span class="label">Plano</span><p>${u.plan ? `<b>${esc(PLAN_NAME[u.plan])}</b> ${u.planUntil > PLAN_FOREVER ? "permanente" : "até " + fmtDate(u.planUntil)}` : "Sem plano"}</p></div>
         <div><span class="label">Aparelhos conectados</span><p>${r.sessions.length ? r.sessions.map(x => `${esc(x.dev)} <small>(ativo ${fmtDate(x.last)})</small>`).join("<br>") : "nenhum"}</p></div>
         <div><span class="label">Servidores (${r.servers.length})</span><p>${r.servers.slice(0, 12).map(x => `${esc(x.name)}${x.owner ? " 👑" : ""} <small>${x.members} membros${x.blocked ? " · bloqueado" : ""}</small>`).join("<br>") || "nenhum"}</p></div>
         <div><span class="label">Pagamentos</span><p>${r.orders.map(o => `${esc(o.plan)} · ${fmtMoney(o.amount)} · ${ST[o.status] || o.status} <small>${fmtDate(o.created)}</small>`).join("<br>") || "nenhum"}</p></div>
@@ -7999,6 +8000,7 @@ function showAuth(msg) {
   hideBoot();
   $("#app").classList.add("hidden");
   $("#auth").classList.remove("hidden");
+  mostrarDiscord();
   $("#authError").textContent = msg || "";
   $("#authInvite").classList.toggle("hidden", !S.pendingInvite);
   setTimeout(() => $("#username").focus(), 50);
@@ -8093,7 +8095,7 @@ function boot() {
   const dc = new URLSearchParams(location.search).get("dc");
   if (dc) history.replaceState(null, "", "/");
   if (dc && /^[A-Za-z0-9_-]{20,100}$/.test(dc)) return entrarComDiscord(dc);
-  if (dc && DC_MSG[dc]) return showAuth(DC_MSG[dc]);
+  if (dc && DC_MSG[dc] && !S.token) return showAuth(DC_MSG[dc]);
   if (S.token) connect(); else showAuth();
 }
 const DC_MSG = {
@@ -8102,7 +8104,19 @@ const DC_MSG = {
   indisponivel: "Entrar com o Discord ainda não está ligado nesta Auryx.",
   fechado: "Os cadastros estão fechados no momento. Tente mais tarde.",
   banido: "Sua conta foi suspensa pela equipe da Auryx.",
+  muitas: "Muitas tentativas. Aguarde um minuto.",
+  sememail: "Confirme o e-mail da sua conta do Discord e tente de novo.",
+  emailuso: "Já existe uma conta da Auryx com esse e-mail. Entre com a sua senha.",
+  equipe: "Contas da equipe entram com usuário e senha.",
 };
+// O botão só aparece com o Discord configurado no servidor. Nos apps de PC e Android o login do Discord
+// abriria fora do app e não voltaria: lá a pessoa entra com senha (criada em "Esqueci a senha").
+let dcAsked = false;
+function mostrarDiscord() {
+  if (dcAsked || LOCAL || DESKTOP || ANDROID) return;
+  dcAsked = true;
+  fetch("/api/login/discord").then(r => r.json()).then(j => $("#authDc").classList.toggle("hidden", !j.on)).catch(() => { dcAsked = false; });
+}
 async function entrarComDiscord(ticket) {
   try {
     const r = await fetch("/api/login/discord", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ticket }) });
