@@ -43,6 +43,8 @@ const avisos = p => p.js(() => [...document.querySelectorAll("#toasts > *, .toas
     const nomes = ["ana", "bia", "caio", "duda"], db = S.dados(nomes);
     db.servers.s1.roles = [{ id: "r1", name: "Ajudante", color: "#22d3ee", perms: ["messages"] }]; db.servers.s1.memberRoles = { u_bia: ["r1"] };
     db.messages.c1 = [{ id: "m1", a: "u_caio", t: "mensagem do caio", ts: Date.now() - 60e3 }];
+    db.servers.s1.channels.push({ id: "c9", name: "historico", type: "text" });
+    db.messages.c9 = Array.from({ length: 130 }, (_, i) => ({ id: "h" + i, a: i % 2 ? "u_caio" : "u_duda", t: "mensagem antiga " + i, ts: Date.now() - (140 - i) * 600e3 }));
     const PASTA = require("node:fs").mkdtempSync(require("node:path").join(require("node:os").tmpdir(), "auryx-nav-"));
     s = await S.subir({ porta: PORTA, db, dir: PASTA }); rd = await require("./queda").rede(FIO); ch = await C.abrir();
     const nova = async (nome, o) => { const p = await ch.aba({ antes: antes(nome, o) + (o && o.semCorte ? "" : rd.script) }); await p.ir(s.url + "/"); return p; };
@@ -245,6 +247,36 @@ const avisos = p => p.js(() => [...document.querySelectorAll("#toasts > *, .toas
       for (const k of ks) k.close();
       ok(!!(await p.ate(() => !!document.querySelector('[data-act="server"]'), 9000)), "e entra sozinha quando as outras fecham");
       erros.push(...p.erros); await p.fechar();
+    });
+
+    await parte(13, "Tela parada e call: sem gasto à toa e sem acúmulo", async () => {
+      // microfone de mentira com voz contínua: o do Chrome apita e para várias vezes por segundo
+      const tom = `md.getUserMedia = async () => { const x = new AudioContext(), o = x.createOscillator(), g = x.createGain(), d = x.createMediaStreamDestination(); g.gain.value = .3; o.connect(g).connect(d); o.start(); midias.push(d.stream); return d.stream; };`;
+      const a = await nova("ana", { mais: tom }), b = await nova("bia", { mais: tom }); await a.c("Performance.enable");
+      const medida = async k => (await a.c("Performance.getMetrics")).metrics.find(x => x.name === k).value;
+      // animação que passa pelo processador recalcula o estilo 60 vezes por segundo; a que a placa de vídeo faz sozinha, quase nunca
+      const porSegundo = async () => { const v = await medida("RecalcStyleCount"); await sleep(3000); return Math.round((await medida("RecalcStyleCount") - v) / 3); };
+      await a.ate(() => !!document.querySelector('[data-act="server"][data-id="s1"]'), 20000); await a.clicar('[data-act="server"][data-id="s1"]');
+      await a.ate(() => !!document.querySelector('[data-act="open-ch"][data-id="c9"]')); await a.clicar('[data-act="open-ch"][data-id="c9"]');
+      await a.ate(() => document.querySelectorAll("#msgList .msg").length >= 40); await sleep(1500);
+      const n1 = await porSegundo(); ok(n1 < 20, "conversa com histórico parada não fica redesenhando", n1 + " vezes por segundo");
+      const r = await a.js(async () => {
+        const lista = document.querySelector("#msgList"), cx = lista.parentElement, topo = cx.getBoundingClientRect().top, espera = ms => new Promise(r => setTimeout(r, ms)), total = () => lista.querySelectorAll(".msg").length;
+        cx.scrollTop = 250; const m = [...lista.querySelectorAll(".msg")].find(e => e.getBoundingClientRect().top > topo), id = m.dataset.id, y = m.getBoundingClientRect().top, n = total();
+        for (let i = 0; i < 50 && total() === n; i++) await espera(100);
+        await espera(300); return { mais: total() - n, pulo: Math.round(Math.abs(lista.querySelector(`.msg[data-id="${id}"]`).getBoundingClientRect().top - y)) };
+      });
+      ok(r.mais >= 20 && r.pulo <= 4, "subir a conversa traz as antigas sem a tela pular", JSON.stringify(r));
+      await entrar(a); await entrar(b); await a.ate(ligadas(1));
+      ok(!!(await a.ate(() => { const t = document.querySelector(".tile.speaking .tile-av"); return !!t && (!/^(none|normal)$/.test(getComputedStyle(t, "::before").content) || /0px 0px 0px [4-7]/.test(getComputedStyle(t.firstElementChild).boxShadow)); }, 8000)), "quem está falando aparece com o anel verde");
+      const n2 = await porSegundo(); ok(n2 < 20, "e o anel não ocupa o processador durante a call", n2 + " vezes por segundo");
+      const sair = async () => { await a.clicar('#stageBar [data-act="voice-leave"]'); await a.ate(() => viva().length === 0, 8000); await sleep(500); };
+      const estado = async () => { await a.js(() => { pcs.length = 0; }); for (let i = 0; i < 2; i++) { await a.c("HeapProfiler.collectGarbage"); await sleep(200); } return { ouvintes: await medida("JSEventListeners"), elementos: await medida("Nodes"), aparelhos: await a.js(() => midias.flatMap(s => s.getTracks()).filter(t => t.readyState === "live").length) }; };
+      await sair(); const e1 = await estado();
+      for (let i = 0; i < 6; i++) { await entrar(a); await a.ate(ligadas(1)); await sleep(200); await sair(); }
+      const e2 = await estado();
+      ok(e2.aparelhos === 0 && e2.ouvintes <= e1.ouvintes + 3 && e2.elementos <= e1.elementos * 1.1, "entrar e sair da call várias vezes não deixa nada para trás", JSON.stringify([e1, e2]));
+      erros.push(...a.erros, ...b.erros); await a.fechar(); await b.fechar();
     });
     ok(!erros.length, "nenhum erro de JavaScript nas páginas", [...new Set(erros)].slice(0, 5).join("\n"));
   } catch (e) { ok(false, "erro inesperado", (e && e.stack) + "\n" + (s ? s.out.slice(-1200) : "")); }

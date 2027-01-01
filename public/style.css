@@ -320,7 +320,10 @@ a:hover { text-decoration: underline; }
 .st-idle { background: var(--yellow) !important; }
 .st-dnd { background: var(--red) !important; }
 .st-offline { background: var(--dim) !important; }
-.speaking .av, .av.speaking { box-shadow: 0 0 0 2px var(--bg-1), 0 0 0 4px var(--green); }
+/* anel de quem está falando: um respiro de 2px na cor do fundo e 2px de verde */
+.speaking .av::after, .av.speaking::after { content: ""; position: absolute; inset: -4px; border: 2px solid var(--green); border-radius: 50%; box-shadow: inset 0 0 0 2px var(--bg-1); pointer-events: none; }
+.speaking .av .st, .av.speaking .st { z-index: 1; }   /* a bolinha de status fica por cima do anel */
+.speaking .av.frame::after, .av.frame.speaking::after { z-index: -2; }   /* e a moldura do avatar também */
 .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; }
 
 /* ---------- topo ---------- */
@@ -355,6 +358,8 @@ a:hover { text-decoration: underline; }
 .skeleton { padding: 14px 16px; display: flex; gap: 14px; }
 .skeleton i { display: block; border-radius: 6px; background: linear-gradient(90deg, var(--bg-3), var(--bg-4), var(--bg-3)); background-size: 200% 100%; animation: shimmer 1.2s linear infinite; }
 @keyframes shimmer { to { background-position: -200% 0; } }
+/* o "carregando mais antigas" mora acima do que se vê: fora da tela, o navegador não desenha nem anima */
+.msg-list > .skeleton { content-visibility: auto; contain-intrinsic-size: auto 68px; }
 
 .msg {
   position: relative; display: grid; grid-template-columns: 56px minmax(0, 1fr); padding: 3px 48px 3px 14px;
@@ -508,15 +513,19 @@ a:hover { text-decoration: underline; }
 }
 @keyframes tileIn { from { opacity: .4; transform: scale(.94); } }
 .tile.big { aspect-ratio: auto; min-height: 0; height: 100%; max-height: 100%; }
-.tile::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 0 var(--green); transition: box-shadow .15s; pointer-events: none; }
-.tile.speaking::after { box-shadow: inset 0 0 0 3px var(--green); }
+.tile::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 3px var(--green); opacity: 0; transition: opacity .15s; pointer-events: none; }
+.tile.speaking::after { opacity: 1; }
 .tile video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; z-index: 0; }
 .tile.cam video { object-fit: cover; }
 .tile.mirror video { transform: scaleX(-1); }
-.tile .tile-av { z-index: 1; transition: transform .2s var(--ease); }
+.tile .tile-av { position: relative; z-index: 1; transition: transform .2s var(--ease); }
 .tile.speaking .tile-av { transform: scale(1.04); }
-.tile .tile-av .av { box-shadow: 0 8px 30px rgba(0,0,0,.35); }
-.tile.speaking .tile-av .av { box-shadow: 0 0 0 4px var(--green), 0 8px 30px rgba(0,0,0,.35); }
+/* na sala, o anel é um disco verde atrás do avatar, e a sombra fica atrás do disco */
+.tile .tile-av::before, .tile .tile-av::after { content: ""; position: absolute; border-radius: 50%; pointer-events: none; }
+.tile .tile-av::before { inset: -4px; z-index: -1; background: var(--green); opacity: 0; transition: opacity .15s; }
+.tile.speaking .tile-av::before { opacity: 1; }
+.tile .tile-av::after { inset: 0; z-index: -2; box-shadow: 0 8px 30px rgba(0,0,0,.35); }
+.tile.speaking .tile-av .av::after { content: none; }
 .tile-name {
   position: absolute; left: 10px; bottom: 10px; z-index: 2; display: flex; align-items: center; gap: 6px; max-width: calc(100% - 20px);
   padding: 4px 9px; border-radius: 7px; background: rgba(0, 0, 0, .55); color: #fff; font-size: 13px; font-weight: 600; backdrop-filter: blur(6px);
@@ -854,7 +863,7 @@ a:hover { text-decoration: underline; }
 .cb-row .ic { color: var(--accent); }
 .cb-row.host .ic { color: var(--red); }
 .cb-row span { flex: 1; min-width: 0; }
-.tile.controlling::after { box-shadow: inset 0 0 0 3px var(--accent); }
+.tile.controlling::after { opacity: 1; box-shadow: inset 0 0 0 3px var(--accent); }
 .tile.controlling.kb::after { box-shadow: inset 0 0 0 3px var(--accent), 0 0 30px color-mix(in srgb, var(--accent) 50%, transparent); }
 .tile.controlling video { cursor: crosshair; }
 .tile-ctrl { position: absolute; top: 10px; right: 10px; z-index: 2; display: flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 6px; background: var(--accent); color: #fff; font-size: 11.5px; font-weight: 800; letter-spacing: .03em; }
@@ -891,7 +900,7 @@ a:hover { text-decoration: underline; }
 .nm { font: inherit; }
 .nm.fx-grad { background: linear-gradient(90deg, var(--n1), var(--n2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
 .nm.fx-glow { color: var(--n1); text-shadow: 0 0 8px color-mix(in srgb, var(--n1) 80%, transparent), 0 0 18px color-mix(in srgb, var(--n2) 50%, transparent); }
-.nm.fx-rainbow { background: linear-gradient(90deg, #f87171, #fbbf24, #34d399, #22d3ee, #7c5cff, #f472b6, #f87171); background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: rainbow 3s linear infinite; }
+.nm.fx-rainbow { background: linear-gradient(90deg, #f87171, #fbbf24, #34d399, #22d3ee, #7c5cff, #f472b6, #f87171); background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: rainbow 3s steps(60) infinite; }   /* 20 quadros por segundo: as mesmas cores, redesenhando 3 vezes menos */
 @keyframes rainbow { to { background-position: 200% 0; } }
 .badges { display: flex; gap: 4px; margin-top: 8px; }
 .badges span { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; background: var(--bg-3); font-size: 14px; cursor: default; }
@@ -988,10 +997,12 @@ body > .float-fx { position: fixed; }
 .stage-view { position: relative; overflow: hidden; }
 
 /* ---------- mais animação ---------- */
-.speaking .av, .av.speaking { animation: speak 1.1s ease-in-out infinite; }
-@keyframes speak { 50% { box-shadow: 0 0 0 2px var(--bg-1), 0 0 0 5px color-mix(in srgb, var(--green) 55%, transparent); } }
-.tile.speaking .tile-av .av { animation: speakBig 1.1s ease-in-out infinite; }
-@keyframes speakBig { 50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--green) 50%, transparent), 0 8px 30px rgba(0,0,0,.35); } }
+/* Animação que fica ligada muito tempo usa só transform, opacity ou filter: a placa de vídeo faz sozinha. Com
+   box-shadow, height ou background-position, cada quadro passa pelo processador (medido em 01/2027: 13% de um núcleo). */
+.speaking .av::after, .av.speaking::after { animation: speak 1.1s ease-in-out infinite; }
+@keyframes speak { 50% { opacity: .55; transform: scale(1.05); } }
+.tile.speaking .tile-av::before { animation: speakBig 1.1s ease-in-out infinite; }
+@keyframes speakBig { 50% { opacity: .5; transform: scale(1.065); } }
 .btn:not(.ghost):active { transform: scale(.96); }
 .ch, .dm-item, .member, .friend { transition: background .12s, color .12s, transform .15s var(--ease); }
 .ch:active, .dm-item:active { transform: scale(.98); }
@@ -1526,8 +1537,8 @@ html.reduce-motion .gp-spin { border-top-color: var(--accent); border-right-colo
 
 .eq { display: inline-flex; align-items: flex-end; gap: 2px; height: 14px; flex: none; }
 .eq i { width: 3px; height: 4px; background: var(--accent); border-radius: 2px; }
-.eq.on i { animation: eqb .9s ease-in-out infinite; } .eq.on i:nth-child(2) { animation-delay: .2s; } .eq.on i:nth-child(3) { animation-delay: .4s; }
-@keyframes eqb { 0%, 100% { height: 4px; } 50% { height: 14px; } }
+.eq.on i { height: 14px; transform: scaleY(.286); transform-origin: bottom; animation: eqb .9s ease-in-out infinite; } .eq.on i:nth-child(2) { animation-delay: .2s; } .eq.on i:nth-child(3) { animation-delay: .4s; }
+@keyframes eqb { 50% { transform: none; } }
 
 /* configurações: menu mais limpo e seleções no estilo do app */
 .settings-nav .label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; letter-spacing: .06em; }

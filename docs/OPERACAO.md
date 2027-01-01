@@ -190,9 +190,9 @@ npm test -- aury                  # só os que têm "aury" no nome
 | `aury-fixadas-pesquisa.test.js` | Troca de provedor travado, Parar, Tentar de novo, fixar com permissões, pesquisa |
 | `denuncias-dados-saude.test.js` | Denúncias, Baixar meus dados (LGPD), alertas com o banco fora, cache |
 | `controle-mapeamento.test.js` | Controle Xbox/PlayStation do navegador → controle de Xbox |
-| `protecoes.test.js` | Códigos e senhas chutados, IPv6, envios em paralelo, avisos depois de sair, toque repetido, conexões por conta, lousa |
+| `protecoes.test.js` | Códigos e senhas chutados, IPv6, envios em paralelo, avisos depois de sair, toque repetido, conexões por conta, lousa, senha de quem é da equipe |
 | `banco-rede.test.js` | Dois servidores no ar, gravação por cima, consumo do banco, banco dormindo, conexão travada, vídeo em pedaços, troca de banco |
-| `navegador.test.js` | Calls de verdade entre abas: queda, reconexão, câmera, tela, microfone pausado, servidor reiniciado, música junto |
+| `navegador.test.js` | Calls de verdade entre abas: queda, reconexão, câmera, tela, microfone pausado, servidor reiniciado, música junto, tela parada sem gastar processador, nada acumulado depois de entrar e sair |
 | `aviso.test.js` | Aviso da atualização: uma vez por pessoa, sem trocar o de um ADM |
 | `agente-seguranca.test.js` | Origem, código errado, fechar com o app |
 | `agente-controles.test.js` | Dois controles virtuais ao mesmo tempo, valores, remoção |
