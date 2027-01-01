@@ -13,6 +13,8 @@ const path = require("node:path");
 const zlib = require("node:zlib");
 const crypto = require("node:crypto");
 const { Server } = require("socket.io");
+const { ipKey, publicAgent, pushUrlOk } = require("./lib/rede");
+const { createLimiter } = require("./lib/limites");
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || "0.0.0.0";
@@ -26,6 +28,7 @@ const VOICE_LIMIT = 12;        // pessoas por sala de voz (malha P2P)
 const MAX_SERVERS_PER_USER = 100;
 const MAX_CHANNELS = 60;
 const MAX_MEMBERS = 1000;
+const MAX_SOCKETS = 25;        // conexões ao mesmo tempo por conta (abas + aparelhos)
 // Sessão (login) vale enquanto for usada: cai depois de 60 dias sem abrir o app e, de qualquer jeito, depois de 1 ano
 const SESSION_IDLE = 60 * 24 * 3600e3, SESSION_MAX = 365 * 24 * 3600e3;
 const sessionAlive = s => { const now = Date.now(); return !!s && now - (s.last || s.created || 0) < SESSION_IDLE && now - (s.created || 0) < SESSION_MAX; };
@@ -135,7 +138,7 @@ async function loadDb() {
 // apaga sessões vencidas (no boot e de hora em hora)
 function purgeSessions() {
   let n = 0;
-  for (const [k, v] of Object.entries(db.sessions)) if (!v || !db.users[v.userId] || !sessionAlive(v)) { delete db.sessions[k]; n++; }
+  for (const [k, v] of Object.entries(db.sessions)) if (!v || !db.users[v.userId] || !sessionAlive(v)) { dropSession(k); n++; }
   if (n) save();
   return n;
 }
@@ -706,11 +709,11 @@ function clientIp(req) {
     // Cloudflare (domínio próprio) põe o IP real aqui e apaga o que o visitante mandar;
     // o 1º item do x-forwarded-for pode ser inventado por quem quer fugir do limite de tentativas
     const cf = String(req.headers["cf-connecting-ip"] || "").trim();
-    if (/^[0-9A-Fa-f:.]{3,45}$/.test(cf)) return cf;
+    if (/^[0-9A-Fa-f:.]{3,45}$/.test(cf)) return ipKey(cf);
     const f = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim();
-    if (f) return f;
+    if (f) return ipKey(f);
   }
-  return req.socket.remoteAddress || "?";
+  return ipKey(req.socket.remoteAddress) || "?";
 }
 
 /* ------------------------------------------------------------------ */
@@ -771,12 +774,29 @@ function mailHint(status, text) {
   if (!status) return "O servidor não conseguiu falar com o Resend (rede). Tente de novo em alguns minutos.";
   return "O Resend recusou o envio. Veja a mensagem acima.";
 }
+// Cada código aceita 5 chutes. Sem um teto de códigos, pedir outro a cada 45 s dava chutes sem fim (e enchia o e-mail da pessoa).
+const CODES_HOUR = 5, CODES_DAY = 15;
+function codesSpent(user) {
+  const now = Date.now();
+  user.codes = (user.codes || []).filter(t => t > now - 86400e3);
+  return user.codes.length >= CODES_DAY || user.codes.filter(t => t > now - 3600e3).length >= CODES_HOUR;
+}
 async function sendCode(user, kind, email) {
-  const code = newCode();
-  user[kind] = { h: hashCode(code, user.id), exp: Date.now() + 15 * 60e3, tries: 0, email: email || user.email, sent: Date.now() };
+  if (codesSpent(user)) throw new HttpError(429, "Você já pediu muitos códigos. Use o último que chegou ou tente de novo em uma hora.");
+  const code = newCode(), c = { h: hashCode(code, user.id), exp: Date.now() + 15 * 60e3, tries: 0, email: email || user.email, sent: Date.now() };
+  user[kind] = c;
+  user.codes.push(c.sent);
   save();
-  if (kind === "vc") await sendMail(email || user.email, `Seu código: ${code}`, "Confirme seu e-mail", "Use este código para confirmar seu e-mail:", code);
-  else await sendMail(user.email, `Recuperar senha: ${code}`, "Recuperar sua senha", "Use este código para criar uma nova senha:", code);
+  try {
+    if (kind === "vc") await sendMail(email || user.email, `Seu código: ${code}`, "Confirme seu e-mail", "Use este código para confirmar seu e-mail:", code);
+    else await sendMail(user.email, `Recuperar senha: ${code}`, "Recuperar sua senha", "Use este código para criar uma nova senha:", code);
+  } catch (e) {
+    // não chegou a ninguém: não fica valendo nem gasta o limite, e a pessoa pode tentar de novo na hora
+    if (user[kind] === c) delete user[kind];
+    user.codes = user.codes.filter(t => t !== c.sent);
+    save();
+    throw e;
+  }
 }
 function checkCode(user, kind, code) {
   const c = user[kind];
@@ -798,11 +818,17 @@ function deviceOf(ua) {
   return os + " · " + app;
 }
 const sessId = key => key.slice(0, 12);
+// Apaga uma sessão e os avisos (push) do aparelho dela: quem saiu da conta não recebe mais prévia de mensagem ali
+function dropSession(key) {
+  const v = db.sessions[key], u = v && db.users[v.userId];
+  delete db.sessions[key];
+  if (u && Array.isArray(u.push) && u.push.some(x => x.s === sessId(key))) u.push = u.push.filter(x => x.s !== sessId(key));
+}
 function endSessions(userId, keep, only) {
   let n = 0;
   for (const [k, v] of Object.entries(db.sessions)) {
     if (v.userId !== userId || k === keep || (only && sessId(k) !== only)) continue;
-    delete db.sessions[k]; n++;
+    dropSession(k); n++;
     for (const sk of io.sockets.sockets.values()) if (sk.data.tk === k) { sk.emit("session:ended", {}); setTimeout(() => sk.disconnect(true), 150); }
   }
   if (n) save();
@@ -812,7 +838,7 @@ function endSessions(userId, keep, only) {
 // keep = sessão que continua valendo (quem apertou o botão no painel); na atualização nada fica.
 function logoutEveryone(keep) {
   let n = 0;
-  for (const k of Object.keys(db.sessions)) { if (k === keep) continue; delete db.sessions[k]; n++; }
+  for (const k of Object.keys(db.sessions)) { if (k === keep) continue; dropSession(k); n++; }
   if (typeof io !== "undefined") for (const sk of io.sockets.sockets.values()) {
     if (sk.data.tk === keep) continue;
     sk.emit("session:ended", { all: true });
@@ -838,7 +864,7 @@ function sessionOf(token) {
   const key = tokenKey(token), sess = db.sessions[key];
   if (!sess) return null;
   const user = db.users[sess.userId];
-  if (!user || !sessionAlive(sess)) { delete db.sessions[key]; save(); return null; }
+  if (!user || !sessionAlive(sess)) { dropSession(key); save(); return null; }
   return { key, sess, user };
 }
 // conta suspensa não usa nada (nem envio de arquivo, nem comprovante, nem backup)
@@ -861,6 +887,22 @@ const meView = u => ({ ...pubUser(u), statusPref: u.status || "online", email: m
 const { createGuard, waitText } = require("./lib/tentativas");
 const { createDiscord, usernameFrom } = require("./lib/discord");
 const loginGuard = createGuard();          // senha errada: espera crescente por IP + conta
+const LIM = {
+  cadastro: createLimiter({ max: 10, window: 3600e3 }),      // contas novas por endereço (cada uma manda um e-mail)
+  toque: createLimiter({ max: 2, window: 30e3 }),            // toques de chamada na mesma conversa
+  amizade: createLimiter({ max: 30, window: 600e3 }),        // pedidos de amizade por conta
+  avisoAmizade: createLimiter({ max: 1, window: 600e3 })     // notificação de pedido para a mesma pessoa
+};
+setInterval(() => { for (const l of Object.values(LIM)) l.sweep(); }, 10 * 60e3).unref();
+// Ações que já exigem estar na conta (trocar e-mail, trocar senha): o contador é da conta, então reconectar não zera
+async function checkOwnPassword(u, password, msg) {
+  const who = "dentro:" + u.id, wait = loginGuard.wait("*", who);
+  if (wait) fail(`Muitas senhas erradas. Tente de novo em ${waitText(wait)}.`);
+  const hash = await scrypt(typeof password === "string" ? password : "", u.salt);
+  if (crypto.timingSafeEqual(hash, Buffer.from(u.hash, "hex"))) { loginGuard.ok("*", who); return; }
+  const ms = loginGuard.fail("*", who);
+  fail(ms ? `Muitas senhas erradas. Tente de novo em ${waitText(ms)}.` : msg);
+}
 setInterval(() => loginGuard.sweep(), 10 * 60e3).unref();
 
 /* ---------- VIP por anúncio: a página /vip-gratis fala com estas rotas usando só o código de uso único ---------- */
@@ -921,6 +963,7 @@ async function handleAuth(req, res, kind) {
       if (password.length < 8 || password.length > 128) throw new HttpError(400, "A senha precisa ter pelo menos 8 caracteres.");
       if (!/[A-Za-z]/.test(password) || !/\d/.test(password)) throw new HttpError(400, "Use letras e números na senha.");
       if (db.settings.regOpen === false) throw new HttpError(403, "Os cadastros estão fechados no momento. Tente mais tarde.");
+      if (LIM.cadastro.full(clientIp(req))) throw new HttpError(429, "Muitas contas criadas nesta rede. Tente de novo mais tarde.");
       const key = username.toLowerCase();
       if (byName.has(key) || ADMIN_SET.has(key) || /^aury([ _.-]?(ia|ai|bot))?$/.test(key)) throw new HttpError(409, "Esse nome de usuário já está em uso.");
       if (byEmail.has(email)) throw new HttpError(409, "Já existe uma conta com esse e-mail. Use “Esqueci a senha” se precisar.");
@@ -931,6 +974,7 @@ async function handleAuth(req, res, kind) {
       db.users[user.id] = user;
       byName.set(key, user.id);
       byEmail.set(email, user.id);
+      LIM.cadastro.hit(clientIp(req));
       let mailError = "";
       if (MAIL_ON) { try { await sendCode(user, "vc", email); } catch (e) { mailError = e.message; } }
       const token = newSession(req, res, user);
@@ -1055,7 +1099,7 @@ async function handleAccountApi(req, res, route) {
       if (!MAIL_ON) throw new HttpError(503, "A recuperação por e-mail ainda não foi configurada no servidor (falta RESEND_API_KEY).");
       const user = db.users[byEmail.get(email)];
       // resposta igual existindo ou não a conta (não revela quem tem cadastro)
-      if (user && (!user.rc || Date.now() - user.rc.sent > 45e3)) await sendCode(user, "rc");
+      if (user && (!user.rc || Date.now() - user.rc.sent > 45e3) && !codesSpent(user)) await sendCode(user, "rc");
       return sendJson(res, 200, { ok: true });
     }
     if (route === "reset") {
@@ -1063,13 +1107,18 @@ async function handleAccountApi(req, res, route) {
       if (!user) throw new HttpError(400, "Código incorreto ou expirado.");
       const password = typeof body.password === "string" ? body.password : "";
       if (password.length < 8 || password.length > 128 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) throw new HttpError(400, "A nova senha precisa ter 8+ caracteres, com letras e números.");
-      checkCode(user, "rc", body.code);
+      // chutar o código: a espera cresce para quem está errando (no endereço dele), e pedir outro código não zera a conta
+      const ip = clientIp(req), who = "rc:" + user.id, wait = loginGuard.wait(ip, who);
+      if (wait) throw new HttpError(429, `Muitos códigos errados. Tente de novo em ${waitText(wait)}.`);
+      try { checkCode(user, "rc", body.code); }
+      catch (e) { if (e.status === 400) loginGuard.fail(ip, who); throw e; }
+      loginGuard.ok(ip, who);
       delete user.rc;
       user.salt = crypto.randomBytes(16).toString("hex");
       user.hash = (await scrypt(password, user.salt)).toString("hex");
       user.emailVerified = true;          // recebeu o código no e-mail: o e-mail é dele
       loginGuard.clear(user.id);
-      for (const [k, v] of Object.entries(db.sessions)) if (v.userId === user.id) delete db.sessions[k];   // sai de todos os aparelhos
+      for (const [k, v] of Object.entries(db.sessions)) if (v.userId === user.id) dropSession(k);   // sai de todos os aparelhos
       io.in("u:" + user.id).disconnectSockets(true);
       const token = newSession(req, res, user);
       return sendJson(res, 200, { token });
@@ -1549,6 +1598,8 @@ io.use((socket, next) => {
   if (upd && upd.hard) { const e = new Error("update"); e.data = upd; return next(e); }
   socket.data.outdated = upd || null;
   if (needsVerify(user)) return next(new Error("verify"));
+  // cada conexão recebe a lista inteira de servidores e pessoas ao abrir: uma conta só não pode abrir centenas
+  if ((online.get(user.id) || { size: 0 }).size >= MAX_SOCKETS) return next(new Error("muitas"));
   socket.data.uid = user.id;
   socket.data.tk = tokenKey(t);
   if (sess) { sess.last = Date.now(); if (!sess.dev) sess.dev = deviceOf(socket.handshake.headers["user-agent"]); }
@@ -1601,10 +1652,10 @@ const visibleSockets = new Map();   // userId -> sockets com a tela aberta (sem 
 const isActive = uid => { const s = visibleSockets.get(uid); return !!(s && s.size); };
 function pushTo(uid, payload) {
   const u = db.users[uid];
-  if (!webpush || !db.vapid || !u || !Array.isArray(u.push) || !u.push.length || isActive(uid) || u.status === "dnd") return;
+  if (!webpush || !db.vapid || !u || !Array.isArray(u.push) || !u.push.length || isActive(uid) || u.status === "dnd" || u.banned) return;
   const body = JSON.stringify({ icon: "/icons/icon-192.png", ...payload });
   for (const sub of u.push.slice()) {
-    webpush.sendNotification(sub, body, { TTL: 6 * 3600, urgency: "high" }).catch(e => {
+    webpush.sendNotification(sub, body, { TTL: 6 * 3600, urgency: "high", agent: publicAgent, timeout: 20000 }).catch(e => {
       if (e && (e.statusCode === 404 || e.statusCode === 410)) { u.push = u.push.filter(x => x.endpoint !== sub.endpoint); save(); }
     });
   }
@@ -1618,7 +1669,7 @@ function pushAll(payload) {
     if (!Array.isArray(u.push) || !u.push.length || u.banned) continue;
     for (const sub of u.push.slice()) {
       n++;
-      webpush.sendNotification(sub, body, { TTL: 24 * 3600, urgency: "normal" }).catch(e => {
+      webpush.sendNotification(sub, body, { TTL: 24 * 3600, urgency: "normal", agent: publicAgent, timeout: 20000 }).catch(e => {
         if (e && (e.statusCode === 404 || e.statusCode === 410)) { u.push = u.push.filter(x => x.endpoint !== sub.endpoint); save(); }
       });
     }
@@ -2110,7 +2161,7 @@ io.on("connection", socket => {
 
   // Limitadores simples por conexão
   const mk = (n, ms) => { const b = { t: 0, n: 0 }; return (cost = 1) => { const now = Date.now(); if (now - b.t > ms) { b.t = now; b.n = 0; } b.n += cost; return b.n <= n; }; };
-  const general = mk(60, 5000), signals = mk(400, 5000), typing = mk(3, 6000), passLimit = mk(5, 60000);
+  const general = mk(60, 5000), signals = mk(400, 5000), typing = mk(3, 6000);
   // envio de mensagens: quem assina pode mandar mais seguidas (o limite acompanha o plano atual)
   const chatB = { t: 0, n: 0 };
   const chat = () => { const now = Date.now(); if (now - chatB.t > 4000) { chatB.t = now; chatB.n = 0; } chatB.n++; return chatB.n <= MSG_RATE[rankOf(me())]; };
@@ -3067,7 +3118,7 @@ io.on("connection", socket => {
     reason = str(reason, 300);
     u.banned = { at: Date.now(), by: uid, reason };
     // tira a conta de todos os aparelhos (se for reativada, a pessoa entra de novo com a senha)
-    for (const [k, v] of Object.entries(db.sessions)) if (v.userId === u.id) delete db.sessions[k];
+    for (const [k, v] of Object.entries(db.sessions)) if (v.userId === u.id) dropSession(k);
     io.to("u:" + u.id).emit("banned", { reason });
     setTimeout(() => io.in("u:" + u.id).disconnectSockets(true), 300);
     audit("user:ban", u.id, { reason });
@@ -3085,7 +3136,7 @@ io.on("connection", socket => {
     u.hash = (await scrypt(password, u.salt)).toString("hex");
     loginGuard.clear(u.id);
     if (u.id !== adm.id) {
-      for (const [k, v] of Object.entries(db.sessions)) if (v.userId === u.id) delete db.sessions[k];   // sai de todos os aparelhos
+      for (const [k, v] of Object.entries(db.sessions)) if (v.userId === u.id) dropSession(k);   // sai de todos os aparelhos
       io.in("u:" + u.id).disconnectSockets(true);
     }
     audit("user:setpass", u.id, {});
@@ -3386,8 +3437,7 @@ io.on("connection", socket => {
     if (!EMAIL_RE.test(email)) fail("Digite um e-mail válido.");
     const other = byEmail.get(email);
     if (other && other !== uid) fail("Esse e-mail já está em uso em outra conta.");
-    const hash = await scrypt(typeof password === "string" ? password : "", u.salt);
-    if (!crypto.timingSafeEqual(hash, Buffer.from(u.hash, "hex"))) fail("Senha incorreta.");
+    await checkOwnPassword(u, password, "Senha incorreta.");
     if (!MAIL_ON) fail("O envio de e-mails ainda não foi configurado no servidor.");
     if (u.vc && Date.now() - u.vc.sent < 45e3) fail("Espere alguns segundos para pedir outro código.");
     try { await sendCode(u, "vc", email); } catch (e) { fail(e.message); }
@@ -3404,8 +3454,9 @@ io.on("connection", socket => {
     if (mineF[other.id] === "friend") fail(`Você e ${other.username} já são amigos.`);
     if (mineF[other.id] === "out") fail("Pedido já enviado. Aguarde a resposta.");
     if (Object.keys(mineF).length >= 500) fail("Limite de amigos atingido.");
+    if (LIM.amizade.hit(uid)) fail("Muitos pedidos seguidos. Espere alguns minutos.");
     if (mineF[other.id] === "in") { setFriend(uid, other.id, "friend"); setFriend(other.id, uid, "friend"); }
-    else { setFriend(uid, other.id, "out"); setFriend(other.id, uid, "in"); pushTo(other.id, { title: "Novo pedido de amizade", body: `${me().username} quer ser seu amigo na Auryx Nexos`, url: "/?abrir=amigos", tag: "friend:" + uid }); }
+    else { setFriend(uid, other.id, "out"); setFriend(other.id, uid, "in"); if (!LIM.avisoAmizade.hit(uid + other.id)) pushTo(other.id, { title: "Novo pedido de amizade", body: `${me().username} quer ser seu amigo na Auryx Nexos`, url: "/?abrir=amigos", tag: "friend:" + uid }); }
     save();
     return { state: friendsOf(me())[other.id] };
   });
@@ -3507,9 +3558,7 @@ io.on("connection", socket => {
   });
   on("account:password", async ({ current, next }) => {
     const u = me();
-    if (!passLimit()) fail("Muitas tentativas. Espere um minuto.");
-    const ok = crypto.timingSafeEqual(await scrypt(typeof current === "string" ? current : "", u.salt), Buffer.from(u.hash, "hex"));
-    if (!ok) fail("A senha atual está errada.");
+    await checkOwnPassword(u, current, "A senha atual está errada.");
     next = typeof next === "string" ? next : "";
     if (next.length < 8 || next.length > 128 || !/[A-Za-z]/.test(next) || !/\d/.test(next)) fail("A nova senha precisa ter 8+ caracteres, com letras e números.");
     if (next === current) fail("A nova senha é igual à atual.");
@@ -3520,7 +3569,7 @@ io.on("connection", socket => {
     return { ok: true, ended };
   });
   on("logout", () => {
-    delete db.sessions[socket.data.tk];
+    dropSession(socket.data.tk);
     save();
     setTimeout(() => socket.disconnect(true), 50);
   });
@@ -3540,7 +3589,7 @@ io.on("connection", socket => {
     voice.set(socket.id, st);
     socket.join("v:" + c.id);
     vTo(s.id).emit("voice:state", vView(socket.id, st));
-    if (dm && !peers.length) {   // call privada começando: chama as outras pessoas (mesmo com o app fechado)
+    if (dm && !peers.length && !LIM.toque.hit(uid + dm.id)) {   // call privada começando: chama as outras pessoas (mesmo com o app fechado)
       const u = me();
       for (const m of dm.members) if (m !== uid) {
         io.to("u:" + m).emit("call:ring", { channelId: dm.id, from: uid });
