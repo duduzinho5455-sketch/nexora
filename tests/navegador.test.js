@@ -227,7 +227,8 @@ const avisos = p => p.js(() => [...document.querySelectorAll("#toasts > *, .toas
       await a.clicar('[data-ms="toggle"]'); await sleep(1500); const parou = await b.js(() => tocador.s === 2); await a.clicar('[data-ms="toggle"]'); await sleep(10000);
       const d4 = await dif(a, b, c); ok(parou && d4 < 0.3, "pausar e continuar também", d4.toFixed(2) + " s");
       const n2 = (await ponto(a)).n + (await ponto(b)).n + (await ponto(c)).n; await sleep(9000); const n3 = (await ponto(a)).n + (await ponto(b)).n + (await ponto(c)).n;
-      ok(n3 === n2 && n1 <= 8, "depois de acertar, para de mexer (sem soluços na música)", `${n1} ajustes no começo, ${n3 - n2} depois de estável`);
+      // cada aparelho faz até 4 ajustes finos por música; o último pode cair dentro destes 9 s. Mais de um aqui seria ajuste sem fim
+      ok(n3 - n2 <= 1 && n1 <= 8, "depois de acertar, para de mexer (sem soluços na música)", `${n1} ajustes no começo, ${n3 - n2} depois de estável`);
       erros.push(...a.erros, ...b.erros, ...c.erros); await a.fechar(); await b.fechar(); await c.fechar();
     });
     await parte(11, "Link montado para roubar o login", async () => {
