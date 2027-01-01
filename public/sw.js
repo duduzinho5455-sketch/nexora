@@ -1,7 +1,7 @@
 /* Auryx Nexos — service worker
    Guarda só a "casca" do app (HTML, CSS, JS, ícones) para abrir rápido.
    Mensagens, login e voz sempre vão direto para o servidor. */
-const CACHE = "auryx-v26";
+const CACHE = "auryx-v27";
 const SHELL = ["/", "/style.css", "/app.js", "/midia.js", "/socket.io/socket.io.min.js", "/manifest.webmanifest", "/fontes/figtree.woff2", "/fontes/unbounded.woff2", "/icons/icon-192.png", "/icons/icon-512.png"];
 const cacheable = p => SHELL.includes(p) || p.startsWith("/icons/") || p.startsWith("/vendor/") || p === "/noise-worklet.js";
 

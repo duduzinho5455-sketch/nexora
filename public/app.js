@@ -166,7 +166,7 @@ const S = {
 };
 if (!S.settings.shareV) { S.settings.shareMode = "auto"; S.settings.shareV = 1; }   // o modo automático passa a ser o padrão de todos
 const V = {
-  channelId: null, serverId: null, joining: false,
+  channelId: null, serverId: null, joining: false, early: [],
   mic: null, screen: null, screenCfg: null, cam: null,
   peers: new Map(), ctx: null, sink: null, meters: new Map(), speaking: new Set(),
   loop: null, statsTimer: null, ping: null, watching: new Set(), viewers: new Set(), focus: null,
@@ -861,10 +861,10 @@ function renderVoicePanel() {
   if (!V.channelId) { el.classList.add("hidden"); el.innerHTML = ""; return; }
   const c = chan(V.channelId), s = S.servers.get(V.serverId);
   const peers = [...V.peers.values()];
-  const failed = peers.some(p => p.pc.connectionState === "failed");
-  const waiting = V.joining || peers.some(p => !["connected", "closed"].includes(p.pc.connectionState));
+  const lost = peers.some(p => p.lost), failed = peers.some(p => peerState(p) === "retry");
+  const waiting = V.joining || peers.some(p => !p.lost && !["connected", "closed"].includes(p.pc.connectionState));
   el.classList.remove("hidden");
-  el.innerHTML = `<div class="vp-row"><div class="vp-status"><b class="${failed || waiting ? "wait" : ""}" data-ping data-tip="${V.ping != null ? `Latência: ${V.ping} ms` : "Medindo latência…"}">${ic("signal", "sm")}${failed ? "Reconectando…" : waiting ? "Conectando…" : "Voz conectada"}</b><small data-act="open-ch" data-id="${V.channelId}">${c && c.dm ? `📞 Chamada privada · ${esc(dmTitle(c))}` : `${esc(c?.name || "")} / ${esc(s?.name || "")}`}</small></div><button class="icon-btn" data-act="voice-leave" data-tip="Desconectar">${ic("phoneOff")}</button></div>
+  el.innerHTML = `<div class="vp-row"><div class="vp-status"><b class="${failed || waiting || lost ? "wait" : ""}" data-ping data-tip="${V.ping != null ? `Latência: ${V.ping} ms` : "Medindo latência…"}">${ic("signal", "sm")}${failed ? "Reconectando…" : waiting ? "Conectando…" : lost ? (peers.every(p => p.lost) ? "Sem conexão" : "Conexão parcial") : "Voz conectada"}</b><small data-act="open-ch" data-id="${V.channelId}">${c && c.dm ? `📞 Chamada privada · ${esc(dmTitle(c))}` : `${esc(c?.name || "")} / ${esc(s?.name || "")}`}</small></div><button class="icon-btn" data-act="voice-leave" data-tip="Desconectar">${ic("phoneOff")}</button></div>
     <div class="vp-actions"><button class="btn${V.cam ? " on" : ""}" data-act="cam">${ic(V.cam ? "camera" : "cameraOff", "sm")}Câmera</button>${canFlipCam() ? `<button class="btn" data-act="cam-flip" data-tip="Trocar entre câmera frontal e traseira">${ic("refresh", "sm")}Virar</button>` : ""}<button class="btn${V.screen ? " on" : ""}" data-act="share">${ic("monitorUp", "sm")}${V.screen ? "Ao vivo" : "Tela"}</button></div>`;
 }
 
@@ -1496,6 +1496,7 @@ function showAnnounce({ id, title, text, by }) {
     onMount(m) { const l = m.querySelector("[data-logo]"); if (l) l.innerHTML = LOGO(); } });
 }
 /* limite de caracteres por mensagem (aumenta com o plano) */
+const msgLimit = () => S.msgMax || 2000;      // 2000: versão local, sem servidor
 function applyLimits(max) {
   if (max) S.msgMax = max;
   else if (S.me && S.me.msgMax) S.msgMax = S.me.msgMax;
@@ -2162,7 +2163,7 @@ function msgHTML(m, prev, isNew) {
   }
   h += `</div>`;
   if (!m.pending && !m.failed) {
-    h += `<div class="msg-actions">${QUICK.map(e => `<button class="quick" data-act="quick-react" data-emoji="${e}" data-tip="Reagir com ${e}">${e}</button>`).join("")}<button data-act="react" data-tip="Adicionar reação">${ic("smile")}</button><button data-act="reply" data-tip="Responder">${ic("reply")}</button>${mine ? `<button data-act="edit" data-tip="Editar">${ic("edit")}</button>` : `<button data-act="copy" data-tip="Copiar texto">${ic("copy")}</button>`}${mine || isOwner(s) ? `<button class="danger" data-act="delete" data-tip="Apagar (Shift = sem confirmar)">${ic("trash")}</button>` : ""}</div>`;
+    h += `<div class="msg-actions">${QUICK.map(e => `<button class="quick" data-act="quick-react" data-emoji="${e}" data-tip="Reagir com ${e}">${e}</button>`).join("")}<button data-act="react" data-tip="Adicionar reação">${ic("smile")}</button><button data-act="reply" data-tip="Responder">${ic("reply")}</button>${mine ? `<button data-act="edit" data-tip="Editar">${ic("edit")}</button>` : `<button data-act="copy" data-tip="Copiar texto">${ic("copy")}</button>`}${mine || canDo(s, "messages") ? `<button class="danger" data-act="delete" data-tip="Apagar (Shift = sem confirmar)">${ic("trash")}</button>` : ""}</div>`;
   }
   return h + "</div>";
 }
@@ -2315,7 +2316,8 @@ async function sendMessage() {
   const ups = S.uploads.filter(u => u.cid === cid && !u.error);
   if ((!text && !ups.length) || !cid) return;
   if (ups.some(u => !u.id)) { toast("Espere os arquivos terminarem de enviar.", "warn"); return; }
-  if (text.length > 2000) { toast("Mensagem muito longa (máximo de 2000 caracteres).", "warn"); return; }
+  const max = msgLimit();
+  if (text.length > max) { toast(`Mensagem muito longa (máximo de ${max.toLocaleString("pt-BR")} caracteres).`, "warn"); return; }
   const b = S.msgs.get(cid);
   if (!b || !b.loaded) return;
   const nonce = Math.random().toString(36).slice(2, 12);
@@ -2357,7 +2359,7 @@ function startEdit(id) {
   if (!t) return;
   S.editing = id;
   t.classList.add("hidden");
-  t.insertAdjacentHTML("afterend", `<div class="edit-box"><textarea maxlength="2000">${esc(m.t)}</textarea><small>Esc para <a data-act="edit-cancel">cancelar</a> • Enter para <a data-act="edit-save">salvar</a></small></div>`);
+  t.insertAdjacentHTML("afterend", `<div class="edit-box"><textarea maxlength="${msgLimit()}">${esc(m.t)}</textarea><small>Esc para <a data-act="edit-cancel">cancelar</a> • Enter para <a data-act="edit-save">salvar</a></small></div>`);
   const ta = node.querySelector(".edit-box textarea");
   grow(ta); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
   ta.addEventListener("input", () => grow(ta));
@@ -2852,6 +2854,8 @@ function connect() {
     // app de Android/PC antigo depois do prazo: só entra baixando a versão nova
     if (err && err.message === "update") { sock.disconnect(); showUpdateRequired(err.data || {}); return; }
     if (err && err.message === "maintenance") { sock.disconnect(); showMaintenance(err.data && err.data.text); return; }
+    // abas ou aparelhos demais nesta conta: o servidor recusa as novas; tenta de novo sozinho quando alguma fechar
+    if (err && err.message === "muitas") { toast("Sua conta está aberta em muitas abas ou aparelhos. Feche alguns para entrar aqui.", "warn", 9000); setTimeout(() => { if (S.socket === sock && !sock.connected) sock.connect(); }, 15000); }
     if (S.ready) $("#connBar").classList.remove("hidden");
   });
   sock.on("connect", () => { $("#connBar").classList.add("hidden"); sock.emit("vis", { hidden: document.hidden }); });
@@ -3093,7 +3097,7 @@ async function rejoinVoice(cid) {
     if (V.screen || V.cam) await emit("voice:update", { screen: V.screen ? V.screen.id : null, cam: V.cam ? V.cam.id : null });
     for (const p of r.peers) createPeer(p.sock, p.userId, true);
     callBackground(true);
-  } finally { V.joining = false; renderAll(); }
+  } finally { joinDone(); renderAll(); }
 }
 /* Atualização automática: o servidor mudou de versão enquanto o app estava aberto */
 // Versão deste app.js (o servidor troca o marcador abaixo pela versão real ao entregar o arquivo).
@@ -3237,12 +3241,13 @@ function onMsg({ channelId, serverId, m, nonce }) {
   const b = S.msgs.get(channelId);
   const visible = S.view === "chat" && S.channelId === channelId;
   let replaced = false;
+  if (b && b.list.some(x => x.id === m.id)) return;
   if (b) {
     if (nonce && m.a === S.me.id) {
       const i = b.list.findIndex(x => x.nonce === nonce);
       if (i >= 0) { b.list[i] = m; replaced = true; if (visible) rerenderMsg(m, "tmp-" + nonce); }
     }
-    if (!replaced && !b.list.some(x => x.id === m.id)) {
+    if (!replaced) {
       b.list.push(m);
       if (b.list.length > 800 && !visible) { b.list.splice(0, b.list.length - 600); b.more = true; }
       if (visible && b.loaded) appendMsg(m);
@@ -3345,7 +3350,9 @@ async function buildNoiseChain(raw) {
     const node = new AudioWorkletNode(ctx, "nexora-noise", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], processorOptions: { wasm: nsWasm.slice(0), gate: S.settings.nsGate !== false } });
     const dest = ctx.createMediaStreamDestination();
     src.connect(hp).connect(node).connect(dest);
-    if (ctx.state === "suspended") await ctx.resume().catch(() => {});
+    // sem um clique na página o navegador pode deixar o som pausado, e aí resume() não termina nunca: espera pouco e segue sem a IA
+    if (ctx.state !== "running") await Promise.race([ctx.resume().catch(() => {}), new Promise(r => setTimeout(r, 1000))]);
+    if (ctx.state !== "running") throw Object.assign(new Error("som pausado pelo navegador"), { paused: true });
     const out = dest.stream;
     out._raw = raw; out._ctx = ctx; out._node = node;
     return out;
@@ -3354,9 +3361,11 @@ async function buildNoiseChain(raw) {
 async function getMic() {
   const raw = await getRawMic();
   if (nsMode() !== "ai") return raw;
+  V.micPlain = false;
   try { return await buildNoiseChain(raw); }
   catch (e) {
     console.warn("[ruído] IA indisponível, usando o microfone normal:", e);
+    if (e.paused) { V.micPlain = true; return raw; }          // a voz sai já; a supressão com IA volta no primeiro clique
     if (!nsWarned) { nsWarned = true; toast("Supressão de ruído com IA indisponível neste navegador — usando a padrão.", "warn"); }
     return raw;
   }
@@ -3407,6 +3416,10 @@ function meterTick() {
   }
 }
 
+function joinDone() {
+  V.joining = false;
+  for (const m of V.early.splice(0)) { const st = S.voice.get(m.userId); if (st && st.channelId === V.channelId) onSignal(m); }
+}
 async function joinVoice(cid) {
   if (V.joining) return;
   const dmc = isDm(cid) ? S.dms.get(cid) : null;
@@ -3446,7 +3459,7 @@ async function joinVoice(cid) {
     toast(e.message || "Não foi possível entrar na sala.", "error");
     if (!V.channelId) { stopMic(V.mic); V.mic = null; unwatchMic(); }
   } finally {
-    V.joining = false;
+    joinDone();
     renderAll();
   }
 }
@@ -3463,6 +3476,7 @@ function teardownVoice(silent, keepMic) {
   V.act = null;
   destroyAct();
   if (V.controlling) stopControlling();
+  V.ctrlAsk = null;
   for (const sock of [...V.granted.keys()]) endGrant(sock);
   for (const p of [...V.peers.values()]) closePeer(p);
   V.peers.clear();
@@ -3484,13 +3498,12 @@ function teardownVoice(silent, keepMic) {
 }
 
 function createPeer(sock, userId, initiator) {
-  const old = V.peers.get(sock);
-  if (old) closePeer(old);
   // nunca duas conexões com a mesma pessoa (era isso que fazia a voz sair dobrada depois de uma queda)
-  for (const q of [...V.peers.values()]) if (q.userId === userId && q.sock !== sock) closePeer(q);
+  let fails = 0;
+  for (const q of [...V.peers.values()]) if (q.userId === userId || q.sock === sock) { fails = Math.max(fails, q.fails); closePeer(q); }      // ligação refeita continua a contagem de tentativas
   const pc = new RTCPeerConnection({ iceServers: S.ice, bundlePolicy: "max-bundle", rtcpMuxPolicy: "require" });
   const p = { sock, userId, pc, polite: S.socket.id < sock, makingOffer: false, ignoreOffer: false, tracksAdded: false, streams: new Map(), audios: new Map(), senders: {}, chain: Promise.resolve(),
-    sid: Math.random().toString(36).slice(2, 12), rid: null, voiceId: null, remoteVoice: null, up: false, fails: 0 };
+    sid: Math.random().toString(36).slice(2, 12), rid: null, voiceId: null, remoteVoice: null, up: false, fails, lost: false, since: Date.now() };
   V.peers.set(sock, p);
   pc.onnegotiationneeded = async () => {
     try {
@@ -3514,6 +3527,7 @@ function createPeer(sock, userId, initiator) {
     schedule("vpanel", "stage");
   };
   if (initiator) addBaseTracks(p);
+  watchPeer(p);
   return p;
 }
 function addBaseTracks(p) {
@@ -3573,7 +3587,9 @@ function tuneSdp(desc) {
   });
   return { type: desc.type, sdp };
 }
-function onSignal({ from, userId, data }) {
+function onSignal(msg) {
+  const { from, userId, data } = msg;
+  if (V.joining) { if (V.early.length < 300) V.early.push(msg); return; }      // ainda entrando: antes, a oferta de quem chegou junto se perdia
   if (!V.channelId || !data) return;
   let p = V.peers.get(from);
   if (!p) {
@@ -3598,12 +3614,17 @@ async function handleSignal(p, data) {
   if (data.watch) { V.viewers.add(p.sock); p.viewer = data.dev || null; addScreenTo(p); return; }
   if (data.unwatch) { V.viewers.delete(p.sock); removeScreenFrom(p); rebalance(); endGrant(p.sock, true); return; }
   if (data.ctrlReq) { askControl(p); return; }
-  if (data.ctrlGrant) { onGranted(p, data.ctrlGrant, data.pad); return; }
+  if (data.ctrlGrant) {
+    // só vale para quem pediu: outra pessoa da call não pode ligar sozinha a captura do meu teclado e mouse
+    // (sem prazo: quem transmite pode demorar para aceitar, por exemplo instalando o agente)
+    if (V.ctrlAsk === p.userId || (V.controlling && V.controlling.sock === p.sock)) { V.ctrlAsk = null; onGranted(p, data.ctrlGrant, data.pad); }
+    return;
+  }
   if (data.ctrlPad) { onCtrlPad(p, data.ctrlPad); return; }
   if (data.ctrlPads) { onCtrlPads(p, data.ctrlPads); return; }
   if (data.ctrlPadCfg) { onCtrlPadCfg(p, data.ctrlPadCfg); return; }
   if (data.ctrlBuzz) { onCtrlBuzz(p, data.ctrlBuzz); return; }
-  if (data.ctrlDeny) { toast(typeof data.ctrlDeny === "string" ? data.ctrlDeny : `${user(p.userId).username} recusou o pedido de controle.`, "warn", 4500); return; }
+  if (data.ctrlDeny) { if (V.ctrlAsk === p.userId) V.ctrlAsk = null; toast(typeof data.ctrlDeny === "string" ? data.ctrlDeny : `${user(p.userId).username} recusou o pedido de controle.`, "warn", 4500); return; }
   if (data.ctrlEnd) { if (V.controlling && V.controlling.sock === p.sock) stopControlling(true, `${user(p.userId).username} encerrou o controle.`); endGrant(p.sock, true); return; }
   if (data.desc) {
     const desc = data.desc;
@@ -3694,32 +3715,50 @@ function showAudioUnlock() {
   };
   addEventListener("pointerdown", go, true); addEventListener("keydown", go, true);
 }
-// Conexão com alguém travou: 1º reinicia só o ICE (rápido, a chamada continua a mesma); se não voltar em duas
-// tentativas, refaz a ligação do zero. Só um lado refaz — o outro acompanha pela oferta com sessão nova.
-const ICE_WAIT = { disconnected: 1000, failed: 0 };
+/* Conexão com alguém travou ou nem chegou a abrir. As duas primeiras tentativas só procuram outro caminho na rede (a
+   ligação continua a mesma); da terceira em diante a ligação é refeita do zero, uma vez por cada lado, e o outro acompanha
+   pela oferta com sessão nova. As esperas crescem e têm fim: depois da última, o quadro da pessoa mostra "Sem conexão" e um
+   botão, e fica só uma busca leve por minuto, para voltar sozinha quando a rede deixar. */
+const ICE_WAIT = { new: 12000, connecting: 12000, disconnected: 1000, failed: 0 };
+const RETRY = [5, 5, 8, 12, 20, 30, 30, 30].map(x => x * 1000);
 function watchPeer(p) {
   const state = p.pc.connectionState;
+  if (state === "connected") { clearTimeout(p.fixT); p.fixT = 0; p.fails = 0; p.lost = false; return; }
+  if (p.lost || !(state in ICE_WAIT) || (p.fails && p.fixT)) return;      // desistiu, acabou ou já tem a próxima tentativa marcada
   clearTimeout(p.fixT);
-  if (state === "connected") { p.fails = 0; return; }
-  if (state in ICE_WAIT) p.fixT = setTimeout(() => repairPeer(p), ICE_WAIT[state]);
+  p.fixT = setTimeout(() => repairPeer(p), ICE_WAIT[state]);
 }
+// "" = tudo certo; "wait" = abrindo; "retry" = tentando de novo; "lost" = desistiu
+function peerState(p) {
+  const state = p.pc.connectionState;
+  if (state === "connected" || state === "closed") return "";
+  return p.lost ? "lost" : p.fails || p.up || state === "failed" || state === "disconnected" ? "retry" : Date.now() - p.since > 2500 ? "wait" : "";
+}
+function retryPeer(p) { p.fails = 0; p.lost = false; repairPeer(p); schedule("vpanel", "stage"); }
 // O servidor voltou: reenvia a oferta que se perdeu na queda (mesmo com a voz de pé: pode ser a câmera ou a tela que ligou)
 function resync(p) {
-  p.fails = 0;
+  p.fails = 0; p.lost = false;
   if (p.pc.signalingState === "have-local-offer") sendDesc(p); else repairPeer(p);
 }
 function repairPeer(p) {
+  clearTimeout(p.fixT); p.fixT = 0;
   if (V.peers.get(p.sock) !== p || p.pc.connectionState === "connected") return;
-  clearTimeout(p.fixT);
   if (!S.socket || !S.socket.connected) { p.fixT = setTimeout(() => repairPeer(p), 2000); return; }   // sem servidor não há por onde combinar
-  if (++p.fails <= 2) {
-    if (p.pc.signalingState === "have-local-offer") sendDesc(p);      // a oferta anterior se perdeu no caminho
-    else try { p.pc.restartIce(); } catch {}
-    p.fixT = setTimeout(() => repairPeer(p), 5000);
+  const n = p.fails, over = n >= RETRY.length;
+  if (over && !p.lost) {
+    p.lost = true;
+    console.warn("[voz] sem conexão com", user(p.userId).username);
+    p.fixT = setTimeout(() => repairPeer(p), 60000);
+    schedule("vpanel", "stage");
     return;
   }
-  if (S.socket.id < p.sock) { console.warn("[voz] refazendo conexão com", user(p.userId).username); createPeer(p.sock, p.userId, true); }
-  else p.fixT = setTimeout(() => repairPeer(p), 8000);
+  if (!over) p.fails++;
+  if (!over && n >= 2 && (n % 2 === 0) === (S.socket.id < p.sock)) { console.warn("[voz] refazendo conexão com", user(p.userId).username); p = createPeer(p.sock, p.userId, true); }
+  else if (p.pc.signalingState === "have-local-offer") sendDesc(p);      // a oferta anterior se perdeu no caminho
+  else try { p.pc.restartIce(); } catch (e) { console.warn("[voz] ICE", e); }
+  clearTimeout(p.fixT);
+  p.fixT = setTimeout(() => repairPeer(p), over ? 60000 : RETRY[n]);
+  schedule("vpanel", "stage");
 }
 // Trocou de rede (Wi-Fi ↔ 4G) ou a internet voltou: não espera a conexão cair, já procura o caminho novo
 function onNetChange() {
@@ -3727,7 +3766,10 @@ function onNetChange() {
   V.netT = setTimeout(() => {
     if (!V.channelId) return;
     if (!S.socket || !S.socket.connected) { V.netChanged = true; return; }      // resumeVoice() cuida quando o servidor responder
-    for (const p of V.peers.values()) if (p.pc.signalingState === "stable") try { p.pc.restartIce(); } catch {}
+    for (const p of [...V.peers.values()]) {
+      if (p.pc.connectionState !== "connected") retryPeer(p);
+      else if (p.pc.signalingState === "stable") try { p.pc.restartIce(); } catch (e) { console.warn("[voz] ICE", e); }
+    }
   }, 400);
 }
 function applyMic() { const en = !(S.muted || S.deaf); if (V.mic) V.mic.getAudioTracks().forEach(t => (t.enabled = en)); }
@@ -3774,7 +3816,9 @@ async function refreshMic(quiet) {
 /* --- microfone que se recupera sozinho: fone desconectado, troca de aparelho, ligação do celular --- */
 const MIC_RETRY = [300, 1500, 4000, 10000];
 const micRaw = s => (s && (s._raw || s).getAudioTracks()[0]) || null;
-const micDead = () => { const t = micRaw(V.mic); return !t || t.readyState !== "live" || t.muted; };
+// _ctx pausado: o aparelho continua "ligado", mas o som que sai para os outros é silêncio
+const micPaused = () => !!(V.mic && V.mic._ctx && V.mic._ctx.state !== "running");
+const micDead = () => { const t = micRaw(V.mic); return !t || t.readyState !== "live" || t.muted || micPaused(); };
 // Identifica o microfone que o sistema usaria agora. O navegador não troca sozinho quando o padrão muda.
 async function micWanted() {
   const list = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "audioinput");
@@ -3795,6 +3839,7 @@ function watchMic() {
   // "mute" aqui é o sistema cortando o som (ligação, outro app), não o botão de silenciar da Auryx
   t.addEventListener("mute", () => healMic(1500), opt);
   t.addEventListener("unmute", () => { clearTimeout(V.micT); V.micTry = 0; micBar(false); }, opt);
+  if (s._ctx) s._ctx.addEventListener("statechange", () => { if (micPaused()) healMic(500); }, opt);
   micWanted().then(id => { if (V.mic === s) V.micId = id; }).catch(() => {});
 }
 function unwatchMic() { clearTimeout(V.micT); V.micTry = 0; micBar(false); }
@@ -3802,6 +3847,7 @@ function healMic(wait) {
   clearTimeout(V.micT);
   V.micT = setTimeout(async () => {
     if (!V.channelId) return;
+    if (micPaused()) await Promise.race([V.mic._ctx.resume().catch(() => {}), new Promise(r => setTimeout(r, 1000))]);      // às vezes basta pedir para continuar
     if (!micDead()) { micBar(false); return; }
     micBar(true);
     if (document.hidden && micRaw(V.mic) && micRaw(V.mic).readyState === "live") return;   // em ligação no celular: tenta quando voltar para a tela
@@ -3978,7 +4024,7 @@ async function startScreen(cfg) {
     return;
   }
   if (!V.channelId) { toast("Entre em uma sala de voz para transmitir.", "warn"); return; }
-  const q = QUALITY[cfg.quality] || QUALITY["1080"];
+  const q = QUALITY[cfg.quality] || QUALITY["1080"], cid = V.channelId;
   let stream;
   try {
     stream = native ? await androidScreenStream(q, cfg.audio) : await navigator.mediaDevices.getDisplayMedia({
@@ -3998,6 +4044,7 @@ async function startScreen(cfg) {
     stream.getAudioTracks().forEach(t => { t.stop(); stream.removeTrack(t); });
     toast("Som do PC desligado nesta transmissão: no seu Windows ele levaria as vozes da call junto (eco). Para mandar som, transmita uma aba do navegador ou use o Windows 11.", "warn", 9000);
   }
+  if (V.channelId !== cid) { stream.getTracks().forEach(t => t.stop()); if (stream._stopNative) stream._stopNative(); return; }      // saiu da call enquanto isso
   const vt = stream.getVideoTracks()[0];
   if ("contentHint" in vt) vt.contentHint = cfg.mode === "motion" ? "motion" : "detail";
   stream.getAudioTracks().forEach(t => { if ("contentHint" in t) t.contentHint = "music"; });
@@ -4228,6 +4275,7 @@ function watch(uid) {
 }
 function unwatch(uid) {
   if (V.controlling && V.controlling.uid === uid) stopControlling();
+  if (V.ctrlAsk === uid) V.ctrlAsk = null;
   V.watching.delete(uid);
   const st = S.voice.get(uid);
   Rede.unsubscribe(uid, st && st.screen);
@@ -4247,12 +4295,21 @@ function addCamTo(p) {
 async function toggleCam() {
   if (!V.channelId) { toast("Entre em uma sala de voz para ligar a câmera.", "warn"); return; }
   if (V.cam) { stopCam(); return; }
-  try { V.cam = await navigator.mediaDevices.getUserMedia({ video: camConstraints(V.camFacing || "user"), audio: false }); }
-  catch { toast("Câmera indisponível.", "error"); return; }
-  const t = V.cam.getVideoTracks()[0];
+  if (V.camBusy) return;                     // segundo clique enquanto a câmera abre: antes ligava duas, e uma ficava acesa sem dono
+  const cid = V.channelId;
+  V.camBusy = true;
+  try {
+    let s;
+    try { s = await navigator.mediaDevices.getUserMedia({ video: camConstraints(V.camFacing || "user"), audio: false }); }
+    catch { toast("Câmera indisponível.", "error"); return; }
+    if (V.channelId !== cid) { s.getTracks().forEach(t => t.stop()); return; }      // saiu da call enquanto a câmera abria
+    V.cam = s;
+  } finally { V.camBusy = false; }
+  const t = V.cam.getVideoTracks()[0], mine = V.cam;
   if ("contentHint" in t) t.contentHint = "motion";
   t.addEventListener("ended", () => stopCam());
   await emit("voice:update", { cam: V.cam.id });
+  if (V.cam !== mine) return;                // desligou enquanto avisava o servidor
   Rede.publish("cam");
   renderAll();
 }
@@ -4339,7 +4396,7 @@ async function padInstall() {
   if (!padCanInstall()) { window.open(VIGEM_URL, "_blank", "noopener"); return; }
   if (V.padInstalling) return;
   V.padInstalling = true;
-  $('[data-act="pad-install"]').forEach(b => b.classList.add("loading"));
+  $$('[data-act="pad-install"]').forEach(b => b.classList.add("loading"));
   toast("Ativando os controles… se o Windows perguntar se pode fazer alterações, clique em Sim.", "info", 9000);
   let r;
   // já instalado e rodando: não roda o instalador de novo, só faz o agente enxergar
@@ -4347,7 +4404,7 @@ async function padInstall() {
   if (ja === "ok") r = { ok: true, reboot: false };
   else try { r = await DESKTOP.installPadDriver(); } catch (e) { r = { ok: false, msg: e.message }; }
   V.padInstalling = false;
-  $('[data-act="pad-install"]').forEach(b => b.classList.remove("loading"));
+  $$('[data-act="pad-install"]').forEach(b => b.classList.remove("loading"));
   if (r.cancelled) return toast("Não ativou: o Windows precisa do seu Sim para instalar o driver. Clique em Ativar controles de novo quando quiser.", "warn", 8000);
   if (!r.ok) return toast(`Não deu para ativar os controles (${r.msg || "código " + r.code}). Tente de novo ou reinicie o PC.`, "error", 9000);
   if (r.reboot) return toast("Driver instalado! Reinicie o PC uma vez e os controles do co-op passam a funcionar.", "ok", 12000);
@@ -4811,6 +4868,7 @@ function requestControl(uid) {
   const p = peerByUser(uid), st = S.voice.get(uid);
   if (!p || !st || !st.screen) { toast("Essa pessoa não está transmitindo.", "warn"); return; }
   if (!V.watching.has(uid)) watch(uid);
+  V.ctrlAsk = uid;                            // só quem eu pedi pode me colocar no modo "controlando"
   sig(p.sock, { ctrlReq: true });
   toast(`Pedido enviado para ${user(uid).username}. Aguarde a resposta…`, "info");
 }
@@ -5121,6 +5179,8 @@ function onVoiceLeave({ sock, userId, channelId }) {
 
 async function statsTick() {
   if (!V.channelId || document.hidden) return;
+  // "Conectando…" aparece depois de um tempo, sem nenhum evento para avisar
+  for (const p of V.peers.values()) { const c = peerState(p); if (c !== p.shown) { p.shown = c; schedule("vpanel", "stage"); } }
   const first = [...V.peers.values()].find(p => p.pc.connectionState === "connected");
   if (first) {
     try {
@@ -5200,7 +5260,8 @@ function updateTile(el, t) {
   } else if (video) { video.srcObject = null; video.remove(); }
   const ctrl = t.kind === "screen" && V.controlling && V.controlling.uid === u.id;
   el.classList.toggle("controlling", !!ctrl);
-  const sig = [t.kind, hasVideo, t.v.muted, t.v.deaf, u.username, u.avatar, u.color, u.banner, JSON.stringify(u.bp || ""), S.settings.reduceMotion, t.watching, V.focus === t.key, ctrl && V.controlling.mode].join("|");
+  const peer = mine || t.kind !== "user" ? null : peerByUser(u.id), conn = peer ? peerState(peer) : "";
+  const sig = [conn, t.kind, hasVideo, t.v.muted, t.v.deaf, u.username, u.avatar, u.color, u.banner, JSON.stringify(u.bp || ""), S.settings.reduceMotion, t.watching, V.focus === t.key, ctrl && V.controlling.mode].join("|");
   if (el._sig === sig) return;
   el._sig = sig;
   const btn = (act, icon, tip) => `<button data-act="${act}" data-uid="${u.id}" data-tip="${tip}">${ic(icon)}</button>`;
@@ -5219,7 +5280,8 @@ function updateTile(el, t) {
     if (!hasVideo && u.banner && u.banner.startsWith("/f/")) h += tileBanner(u);
     if (!hasVideo) h += `<div class="tile-av">${avatar(u, 84)}</div>`;
     h += `<div class="tile-name">${t.v.deaf ? ic("headOff") : t.v.muted ? ic("micOff") : ""}<span>${esc(u.username)}${mine ? " (você)" : ""}</span></div>`;
-    { const pp = mine ? null : peerByUser(u.id), cs = pp && pp.pc.connectionState; if (cs === "failed" || cs === "disconnected" || (pp && cs === "new" && Date.now() - (t.v.at || 0) > 15000)) h += `<div class="tile-conn" data-tip="Sem conexão de voz com essa pessoa — tentando de novo">${ic("signal", "xs")}Reconectando…</div>`; }
+    if (conn === "lost") h += `<div class="tile-conn lost" data-tip="As duas redes não conseguiram se ligar direto. Trocar de rede (Wi-Fi ou 4G) costuma resolver.">${ic("signal", "xs")}<span>Sem conexão</span><button data-act="voice-retry" data-uid="${u.id}">Tentar de novo</button></div>`;
+    else if (conn) h += `<div class="tile-conn" data-tip="Sem conexão de voz com essa pessoa: tentando de novo">${ic("signal", "xs")}${conn === "wait" ? "Conectando…" : "Reconectando…"}</div>`;
     h += `<div class="tile-btns">${btn("tile-focus", "focus", V.focus === t.key ? "Sair do foco" : "Focar")}${hasVideo ? btn("fullscreen", "maximize", "Tela cheia") : ""}</div>`;
   }
   keepImages(el, () => {
@@ -5348,7 +5410,7 @@ function renderCallChat() {
   if (!el) {
     el = document.createElement("aside");
     el.className = "cc-panel";
-    el.innerHTML = `<header><b>${ic("message", "sm")} Chat da call</b><button class="icon-btn" data-act="call-chat" aria-label="Fechar chat">${ic("x", "sm")}</button></header><div class="cc-list"></div><form class="cc-form"><input maxlength="2000" placeholder="Mensagem para a call…" autocomplete="off"><button class="icon-btn send" aria-label="Enviar">${ic("send", "sm")}</button></form>`;
+    el.innerHTML = `<header><b>${ic("message", "sm")} Chat da call</b><button class="icon-btn" data-act="call-chat" aria-label="Fechar chat">${ic("x", "sm")}</button></header><div class="cc-list"></div><form class="cc-form"><input maxlength="${msgLimit()}" placeholder="Mensagem para a call…" autocomplete="off"><button class="icon-btn send" aria-label="Enviar">${ic("send", "sm")}</button></form>`;
     el.querySelector("form").onsubmit = e => { e.preventDefault(); sendCallChat(el.querySelector("input")); };
     stage.append(el);
     const b = S.msgs.get(V.channelId);
@@ -7635,6 +7697,7 @@ const ACTIONS = {
   },
   "pad-panel": () => openPadPanel(),
   "pad-install": () => padInstall(),
+  "voice-retry": a => { const p = peerByUser(a.dataset.uid); if (p) retryPeer(p); },
   discover: goDiscover,
   "add-server": addServerModal,
   "create-server": createServerModal,
@@ -7846,8 +7909,10 @@ function wire() {
     if (!document.hidden && V.channelId) {
       if (V.mic && V.mic._ctx && V.mic._ctx.state !== "running") V.mic._ctx.resume().catch(() => {});   // o sistema pausou a supressão de ruído
       if (micDead()) { V.micTry = 0; healMic(0); }
+      for (const p of [...V.peers.values()]) { for (const a of p.audios.values()) if (a.paused) playAudio(a); if (p.lost) retryPeer(p); }      // áudio pausado numa ligação; conexão que tinha desistido
     }
   });
+  addEventListener("pointerdown", () => { if (V.micPlain && V.channelId) { V.micPlain = false; refreshMic(true); } }, true);      // o navegador já deixa usar a supressão com IA
   window.addEventListener("online", onNetChange);
   if (navigator.connection && navigator.connection.addEventListener) navigator.connection.addEventListener("change", onNetChange);
   if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) navigator.mediaDevices.addEventListener("devicechange", onDeviceChange);
