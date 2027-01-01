@@ -657,11 +657,11 @@ async function serveStatic(req, res, pathname) {
     "content-type": entry.type, "cache-control": /^\/(icons|vendor)\//.test(pathname) ? "public, max-age=86400" : "no-cache", etag: entry.etag,
     "x-content-type-options": "nosniff", "referrer-policy": "strict-origin-when-cross-origin", vary: "accept-encoding",
     // ninguém pode embutir a Auryx num site falso (proteção contra clickjacking)
-    "x-frame-options": "SAMEORIGIN", "content-security-policy": "frame-ancestors 'self'; base-uri 'self'; object-src 'none'",
+    "x-frame-options": "SAMEORIGIN", "content-security-policy": rel === "/spotify-callback.html" ? CSP_SPOTIFY : "frame-ancestors 'self'; base-uri 'self'; object-src 'none'",
     "cross-origin-opener-policy": "same-origin-allow-popups",
     // Proteção contra script injetado em MODO DE OBSERVAÇÃO: não bloqueia nada, só avisa (/api/csp)
     // o que seria bloqueado. Depois de um tempo sem avisos estranhos, dá para trocar para a proteção de verdade.
-    ...(/html/.test(entry.type) && rel !== "/vip-gratis.html" ? { "content-security-policy-report-only": CSP_WATCH } : {}),
+    ...(/html/.test(entry.type) && rel !== "/vip-gratis.html" && rel !== "/spotify-callback.html" ? { "content-security-policy-report-only": CSP_WATCH } : {}),
     ...(process.env.RENDER || process.env.NODE_ENV === "production" ? { "strict-transport-security": "max-age=15552000" } : {})
   };
   if (req.headers["if-none-match"] === entry.etag) { res.writeHead(304, headers); res.end(); return; }
@@ -1331,6 +1331,8 @@ const CSP_WATCH = [
   "worker-src 'self' blob:",
   "report-uri /api/csp"
 ].join("; ");
+// Página que recebe o login do Spotify: aqui a proteção já vale de verdade (só roda o script da própria Auryx)
+const CSP_SPOTIFY = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src https://accounts.spotify.com; frame-ancestors 'self'; base-uri 'none'";
 const cspSeen = new Map();                  // "diretiva | origem | arquivo:linha" -> { n, first, last }
 let cspClock = { t: 0, n: 0 };
 async function handleCsp(req, res) {
