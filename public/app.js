@@ -5531,7 +5531,7 @@ function loadYT() {
     window.onYouTubeIframeAPIReady = () => { if (prev) try { prev(); } catch {} res(); };
     const s = document.createElement("script");
     s.src = "https://www.youtube.com/iframe_api";
-    s.onerror = () => { ytApi = null; rej(new Error("Não foi possível carregar o YouTube.")); };
+    s.onerror = () => { s.remove(); window.onYouTubeIframeAPIReady = prev; ytApi = null; rej(new Error("Não foi possível carregar o YouTube.")); };      // bloqueado: não deixa um <script> morto a cada tentativa
     document.head.append(s);
   });
   return ytApi;
@@ -5552,7 +5552,7 @@ function loadSpotify() {
     const s = document.createElement("script");
     s.src = "https://open.spotify.com/embed/iframe-api/v1";
     s.async = true;
-    s.onerror = () => { spApi = null; rej(new Error("Não foi possível carregar o Spotify.")); };
+    s.onerror = () => { s.remove(); spApi = null; rej(new Error("Não foi possível carregar o Spotify.")); };
     document.head.append(s);
     setTimeout(() => { if (!window.__spIFrameAPI) { spApi = null; rej(new Error("O Spotify demorou para responder. Tente de novo.")); } }, 15000);
   });
@@ -5620,7 +5620,7 @@ function loadSpotifySDK() {
     window.onSpotifyWebPlaybackSDKReady = () => res(window.Spotify);
     const sc = document.createElement("script");
     sc.src = "https://sdk.scdn.co/spotify-player.js";
-    sc.onerror = () => { spSdk = null; rej(new Error("load")); };
+    sc.onerror = () => { sc.remove(); spSdk = null; rej(new Error("load")); };
     document.head.append(sc);
     setTimeout(() => { if (!window.Spotify) { spSdk = null; rej(new Error("load")); } }, 15000);
   }));

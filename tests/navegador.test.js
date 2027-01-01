@@ -251,7 +251,7 @@ const avisos = p => p.js(() => [...document.querySelectorAll("#toasts > *, .toas
 
     await parte(13, "Tela parada e call: sem gasto à toa e sem acúmulo", async () => {
       // microfone de mentira com voz contínua: o do Chrome apita e para várias vezes por segundo
-      const tom = `md.getUserMedia = async () => { const x = new AudioContext(), o = x.createOscillator(), g = x.createGain(), d = x.createMediaStreamDestination(); g.gain.value = .3; o.connect(g).connect(d); o.start(); midias.push(d.stream); return d.stream; };`;
+      const tom = `md.getUserMedia = async () => { const x = new AudioContext(), o = x.createOscillator(), g = x.createGain(), d = x.createMediaStreamDestination(); g.gain.value = .3; o.connect(g).connect(d); o.start(); const t = d.stream.getAudioTracks()[0], para = t.stop.bind(t); t.stop = () => { para(); x.close(); }; midias.push(d.stream); return d.stream; };`;
       const a = await nova("ana", { mais: tom }), b = await nova("bia", { mais: tom }); await a.c("Performance.enable");
       const medida = async k => (await a.c("Performance.getMetrics")).metrics.find(x => x.name === k).value;
       // animação que passa pelo processador recalcula o estilo 60 vezes por segundo; a que a placa de vídeo faz sozinha, quase nunca
@@ -271,7 +271,12 @@ const avisos = p => p.js(() => [...document.querySelectorAll("#toasts > *, .toas
       ok(!!(await a.ate(() => { const t = document.querySelector(".tile.speaking .tile-av"); return !!t && (!/^(none|normal)$/.test(getComputedStyle(t, "::before").content) || /0px 0px 0px [4-7]/.test(getComputedStyle(t.firstElementChild).boxShadow)); }, 8000)), "quem está falando aparece com o anel verde");
       const n2 = await porSegundo(); ok(n2 < 20, "e o anel não ocupa o processador durante a call", n2 + " vezes por segundo");
       const sair = async () => { await a.clicar('#stageBar [data-act="voice-leave"]'); await a.ate(() => viva().length === 0, 8000); await sleep(500); };
-      const estado = async () => { await a.js(() => { pcs.length = 0; }); for (let i = 0; i < 2; i++) { await a.c("HeapProfiler.collectGarbage"); await sleep(200); } return { ouvintes: await medida("JSEventListeners"), elementos: await medida("Nodes"), aparelhos: await a.js(() => midias.flatMap(s => s.getTracks()).filter(t => t.readyState === "live").length) }; };
+      // o próprio teste guarda as conexões e os microfones que viu: solta tudo antes de contar, senão conta o que ele mesmo segurou
+      const estado = async () => {
+        const aparelhos = await a.js(() => { const n = midias.flatMap(s => s.getTracks()).filter(t => t.readyState === "live").length; pcs.length = midias.length = 0; return n; });
+        for (let i = 0; i < 3; i++) { await a.c("HeapProfiler.collectGarbage"); await sleep(250); }
+        return { ouvintes: await medida("JSEventListeners"), elementos: await medida("Nodes"), aparelhos };
+      };
       await sair(); const e1 = await estado();
       for (let i = 0; i < 6; i++) { await entrar(a); await a.ate(ligadas(1)); await sleep(200); await sair(); }
       const e2 = await estado();
