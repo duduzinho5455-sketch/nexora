@@ -1876,6 +1876,7 @@ async function spotifyTitle(link) {
   return htmlDecode(j.title || "");
 }
 const sockAlias = new Map();   // socket antigo -> socket novo (para os sinais de quem ainda usa o id antigo)
+const sockNow = id => { for (let i = 0; i < 20 && sockAlias.has(id); i++) id = sockAlias.get(id); return id; };   // a internet pode cair mais de uma vez
 function holdVoice(sock) {
   const v = voice.get(sock);
   if (!v) return;
@@ -1888,7 +1889,7 @@ function leaveVoice(sock) {
   if (!v) return;
   clearTimeout(v.awayTimer);
   voice.delete(sock);
-  for (const [k, val] of sockAlias) if (val === sock || k === sock) sockAlias.delete(k);
+  for (const k of [...sockAlias.keys()]) if (sockNow(k) === sock) sockAlias.delete(k);
   io.in(sock).socketsLeave("v:" + v.cid);
   vTo(v.sid).emit("voice:leave", { sock, userId: v.uid, channelId: v.cid, serverId: v.sid });
   if (db.dms && db.dms[v.sid] && ![...voice.values()].some(x => x.cid === v.cid)) vTo(v.sid).emit("call:end", { channelId: v.cid });
@@ -1905,6 +1906,7 @@ function leaveVoice(sock) {
 /* Atividades da call: um estado por sala de voz, guardado só na memória */
 const acts = new Map(); // channelId -> { type, state, by, strokes }
 const ACT_TYPES = ["music", "board", "ttt"];
+const BOARD_POINTS = 120000;   // cerca de 1 MB para quem entra
 const TTT = require("./lib/velha");
 const JOGOS = require("./lib/jogos");
 const MUS = require("./lib/musica");
@@ -3742,11 +3744,13 @@ io.on("connection", socket => {
   socket.on("act:ev", ev => {
     const v = voice.get(socket.id), a = v && acts.get(v.cid);
     if (!a || a.type !== "board" || !ev || !signals()) return;
-    if (ev.k === "clear") { a.strokes = []; }
+    if (ev.k === "clear") { a.strokes = []; a.points = 0; }
     else if (ev.k === "seg" && Array.isArray(ev.p) && ev.p.length <= 400) {
       ev = { k: "seg", id: str(ev.id, 24), c: isColor(ev.c) ? ev.c : "#ffffff", w: Math.max(1, Math.min(60, +ev.w || 4)), e: !!ev.e, p: ev.p.map(Number).filter(Number.isFinite).slice(0, 400) };
       a.strokes.push(ev);
-      if (a.strokes.length > 4000) a.strokes.splice(0, a.strokes.length - 4000);
+      a.points = (a.points || 0) + ev.p.length;
+      // quem entra baixa a lousa inteira: passou do teto, os traços mais antigos saem
+      while (a.strokes.length > 4000 || a.points > BOARD_POINTS) a.points -= a.strokes.shift().p.length;
     } else return;
     socket.to("v:" + v.cid).emit("act:ev", ev);
   });
@@ -3779,7 +3783,8 @@ io.on("connection", socket => {
 
   // voltou depois de cair: assume o lugar guardado sem refazer a chamada
   on("voice:resume", ({ oldSock, channelId }) => {
-    const v = typeof oldSock === "string" ? voice.get(oldSock) : null;
+    oldSock = typeof oldSock === "string" ? sockNow(oldSock) : "";       // caiu de novo antes de saber do endereço do meio
+    const v = voice.get(oldSock);
     if (!v || v.uid !== uid || v.cid !== channelId || oldSock === socket.id) fail("Lugar na sala expirou.");
     clearTimeout(v.awayTimer);
     v.away = 0;
@@ -3795,7 +3800,7 @@ io.on("connection", socket => {
 
   socket.on("voice:signal", msg => {
     if (!msg || typeof msg.to !== "string" || !msg.data || typeof msg.data !== "object" || !signals()) return;
-    const to = sockAlias.get(msg.to) || msg.to;
+    const to = sockNow(msg.to);
     const a = voice.get(socket.id), b = voice.get(to);
     if (!a || !b || a.cid !== b.cid) return;
     io.to(to).emit("voice:signal", { from: socket.id, userId: uid, data: msg.data });
