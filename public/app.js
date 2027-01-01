@@ -5454,6 +5454,16 @@ function callChatOnMsg(channelId, m) {
 /* ------------------------------------------------------------------ */
 const ACT_NAMES = { music: "🎵 a música", board: "🎨 a Lousa", ttt: "❌⭕ Jogo da velha" };
 const nowServer = () => Date.now() + (S.clockOff || 0);
+/* Relógio do servidor para a música: a hora dele chega atrasada pela metade da ida e volta. Mede algumas vezes e fica com a
+   resposta mais rápida, que é a mais exata. Sem isto, quem está no 4G ouvia atrás de quem está na fibra. */
+async function syncClock() {
+  let best = Infinity;
+  for (let i = 0; i < 4 && V.channelId; i++) {
+    const t0 = performance.now(), r = await emit("time"), rtt = performance.now() - t0;
+    if (r.now && rtt < best) { best = rtt; S.clockOff = r.now + rtt / 2 - Date.now(); }
+    await new Promise(ok => setTimeout(ok, 120));
+  }
+}
 function startActivity(type) {
   if (!V.channelId) { toast("Entre numa sala de voz primeiro.", "warn"); return; }
   emit("act:start", { type }).then(r => r.error && toast(r.error, "error"));
@@ -5671,8 +5681,22 @@ const musicOp = (op, arg) => emit("music:op", { op, ...arg }).then(r => { if (r.
 
 /* Motor: { sync({ track, playing, pos, hush }), time(), volume(0–100), canVolume(), stop(), destroy() }
    ev: { dur(id, segundos), ended(id), fail(id), changed() } */
+/* Cada aparelho demora um tempo próprio para começar a tocar e para pular. O ajuste fino mede o erro depois de cada pulo e
+   desconta no seguinte ("lead"); são no máximo 4 por música, para não virar soluço. Erro acima de 1,5 s corrige sempre. */
 function ytEngine(box, ev) {
   let player = null, ready = false, alive = true, cur = null, want = null;
+  let lead = clamp(+store.get("ytLead", 0.2) || 0, 0, 4), fine = 0, seekAt = 0, learn = false;
+  function jump(pos) {
+    seekAt = performance.now(); learn = true;
+    player.seekTo(pos + (want.playing ? lead : 0), true);
+  }
+  function tune(w) {
+    if (performance.now() - seekAt < 1200 || (player.getVideoData && player.getVideoData().isLive)) return;      // acabou de pular; ao vivo não tem "ponto certo"
+    const err = (player.getCurrentTime() || 0) - w.pos, on = w.playing && player.getPlayerState() === 1;
+    if (on && learn) { learn = false; lead = clamp(lead - err, 0, 4); store.set("ytLead", Math.round(lead * 100) / 100); }
+    if (Math.abs(err) > 1.5) { fine = 0; jump(w.pos); }
+    else if (on && Math.abs(err) > 0.12 && fine < 4) { fine++; jump(w.pos); }
+  }
   loadYT().then(() => {
     if (!alive) return;
     const f = document.createElement("div");
@@ -5686,6 +5710,7 @@ function ytEngine(box, ev) {
           if (!cur) return;
           const live = player.getVideoData && player.getVideoData().isLive;
           if (e.data === 1 && !live) ev.dur(cur.id, player.getDuration() || 0);
+          if (e.data === 1) setTimeout(() => { if (alive) ev.again(); }, 1300);      // começou (ou pulou): confere logo se caiu no ponto
           if (e.data === 0) ev.ended(cur.id);
         },
         onError: () => { if (cur) ev.fail(cur.id); }
@@ -5697,12 +5722,12 @@ function ytEngine(box, ev) {
     if (!ready) return;
     if (w.hush) player.mute(); else player.unMute();
     if (!cur || cur.id !== w.track.id) {
-      cur = w.track;
+      cur = w.track; fine = 0; learn = false; seekAt = 0;
       player[w.playing ? "loadVideoById" : "cueVideoById"]({ videoId: cur.ref, startSeconds: w.pos });
       return;
     }
     const ps = player.getPlayerState();
-    if (ps !== 3 && Math.abs((player.getCurrentTime() || 0) - w.pos) > 1.5) player.seekTo(w.pos, true);
+    if (ps !== 3) tune(w);
     if (w.playing && ps !== 1 && ps !== 3 && ps !== 0) player.playVideo();
     if (!w.playing && ps === 1) player.pauseVideo();
   }
@@ -5825,7 +5850,8 @@ function mountMusic(el) {
     dur(id, d) { const s = st(), k = id + ":" + Math.round(d); if (s && s.now && s.now.id === id && d > (s.dur || 0) && !reported.has(k)) { reported.add(k); musicOp("dur", { from: id, dur: d }); } },
     ended(id) { musicOp("ended", { from: id }); },
     fail(id) { musicOp("fail", { from: id }); },
-    changed() { drawAccount(); drawVolume(); }
+    changed() { drawAccount(); drawVolume(); },
+    again() { sync(); }
   };
   const engine = src => engines[src] || (engines[src] = (src === "youtube" ? ytEngine : spEngine)(q(`[data-src="${src}"]`), ev));
   function sync() {
@@ -5985,6 +6011,7 @@ function mountMusic(el) {
   el._lists = () => { if (tab === "lists") loadLists(); };
   el._destroy = () => { clearInterval(clock); clearInterval(drift); for (const e of Object.values(engines)) e.destroy(); };
   draw(); sync();
+  syncClock().then(sync);
 }
 
 /* --- Lousa para desenhar junto --- */

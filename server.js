@@ -3819,6 +3819,7 @@ io.on("connection", socket => {
     try { return { results: await ytSearch(q), from }; }
     catch (e) { fail(e.message || "A busca falhou."); }
   });
+  on("time", () => ({ now: Date.now() }));          // relógio para a música tocar no mesmo ponto para todos
   on("act:start", ({ type }) => {
     const v = myVoice();
     if (!ACT_TYPES.includes(type)) fail("Atividade inválida.");

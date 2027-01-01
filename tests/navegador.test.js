@@ -192,6 +192,42 @@ const avisos = p => p.js(() => [...document.querySelectorAll("#toasts > *, .toas
       ok(/Não ativou/.test(await texto(a)), "e a pessoa recebe a resposta na tela");
       erros.push(...a.erros); await a.fechar();
     });
+    await parte(10, "Música junto: todo mundo no mesmo ponto", async () => {
+      // YouTube de mentira, com os atrasos de verdade: demora para começar e para pular, diferente em cada aparelho.
+      // rede = atraso de ida e de volta com o servidor (ms), para simular quem está longe ou no 4G.
+      const yt = (carrega, pula, rede) => `
+        window.YT = { Player: class { constructor(el, o) { this.o = o; this.s = -1; this.base = 0; this.pulos = 0; window.tocador = this; st(() => o.events.onReady({ target: this }), 200); }
+          real() { return this.s === 1 ? this.base + (performance.now() - this.t0) / 1000 : this.base; }
+          vai(p, ms) { this.base = p; this.muda(3); clearTimeout(this.k); this.k = st(() => { this.t0 = performance.now(); this.muda(1); }, ms); }
+          muda(s) { this.s = s; this.o.events.onStateChange({ data: s, target: this }); }
+          loadVideoById(x) { this.vai(x.startSeconds || 0, ${carrega} + Math.random() * 200); } cueVideoById(x) { this.base = x.startSeconds || 0; this.muda(5); }
+          seekTo(p) { this.pulos++; if (this.s === 1 || this.s === 3) this.vai(p, ${pula} + Math.random() * 80); else this.base = p; }
+          getCurrentTime() { return Math.floor(this.real() * 20) / 20; } getPlayerState() { return this.s; } playVideo() { if (this.s !== 1) this.vai(this.base, 80); } pauseVideo() { this.base = this.real(); this.muda(2); }
+          getDuration() { return 240; } getVideoData() { return { isLive: false }; } setVolume() {} mute() {} unMute() {} stopVideo() { this.base = 0; this.muda(5); } destroy() {} } };
+        if (${rede}) { const W = window.WebSocket; window.WebSocket = class extends W { send(d) { st(() => { if (this.readyState === 1) super.send(d); }, ${rede}); } set onmessage(f) { super.onmessage = e => st(() => f.call(this, e), ${rede}); } get onmessage() { return super.onmessage; } }; }`;
+      const a = await nova("ana", { mais: yt(600, 250, 0) }), b = await nova("bia", { mais: yt(1300, 450, 250) });
+      await entrar(a); await entrar(b); await a.ate(ligadas(1)); await b.ate(ligadas(1));
+      await a.clicar('#stageBar [data-act="act-menu"]'); await sleep(300);
+      await a.js(() => { const x = [...document.querySelectorAll("body > .menu *, body > .popover *")].find(x => /m[uú]sica/i.test(x.innerText || "") && x.closest("button, [role=menuitem], .mi")); (x.closest("button, [role=menuitem], .mi") || x).click(); });
+      await a.ate(() => !!document.querySelector(".ms-add input"), 5000);
+      await a.js(() => { const i = document.querySelector(".ms-add input"); i.value = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"; i.closest("form").requestSubmit(); });
+      const ponto = p => p.js(() => window.tocador && tocador.s === 1 ? { d: tocador.real() - Date.now() / 1000, n: tocador.pulos } : null);
+      const dif = async (...ps) => { const r = []; for (let i = 0; i < 5; i++) { const v = await Promise.all(ps.map(ponto)); if (v.every(Boolean)) r.push(Math.max(...v.map(x => x.d)) - Math.min(...v.map(x => x.d))); await sleep(200); } r.sort((x, y) => x - y); return r.length ? r[r.length >> 1] : 99; };
+      await b.ate(() => window.tocador && tocador.s === 1, 10000); const d0 = await dif(a, b); await sleep(11000);
+      const d1 = await dif(a, b), n1 = (await ponto(a)).n + (await ponto(b)).n;
+      console.log(`        diferença entre as duas: ${(d0 * 1000).toFixed(0)} ms logo no começo, ${(d1 * 1000).toFixed(0)} ms depois de 12 s`);
+      ok(d1 < 0.3, "as duas pessoas ouvem com menos de 0,3 s de diferença", d1.toFixed(2) + " s");
+      const c = await nova("caio", { mais: yt(900, 2200, 120) });      // aparelho lento: 2,2 s para pular
+       await entrar(c); await c.ate(() => window.tocador && tocador.s === 1, 12000); await sleep(11000);
+      const d2 = await dif(a, b, c); ok(d2 < 0.3, "quem entra no meio da música cai no mesmo ponto", d2.toFixed(2) + " s");
+      await a.js(() => { const r = document.querySelector(".ms-seek"); r.value = 120; r.dispatchEvent(new Event("change", { bubbles: true })); }); await sleep(11000);
+      const d3 = await dif(a, b, c), onde = await a.js(() => tocador.real()); ok(d3 < 0.3 && onde > 120 && onde < 140, "avançar a música leva todo mundo junto", d3.toFixed(2) + " s, em " + onde.toFixed(0));
+      await a.clicar('[data-ms="toggle"]'); await sleep(1500); const parou = await b.js(() => tocador.s === 2); await a.clicar('[data-ms="toggle"]'); await sleep(10000);
+      const d4 = await dif(a, b, c); ok(parou && d4 < 0.3, "pausar e continuar também", d4.toFixed(2) + " s");
+      const n2 = (await ponto(a)).n + (await ponto(b)).n + (await ponto(c)).n; await sleep(9000); const n3 = (await ponto(a)).n + (await ponto(b)).n + (await ponto(c)).n;
+      ok(n3 === n2 && n1 <= 8, "depois de acertar, para de mexer (sem soluços na música)", `${n1} ajustes no começo, ${n3 - n2} depois de estável`);
+      erros.push(...a.erros, ...b.erros, ...c.erros); await a.fechar(); await b.fechar(); await c.fechar();
+    });
     ok(!erros.length, "nenhum erro de JavaScript nas páginas", [...new Set(erros)].slice(0, 5).join("\n"));
   } catch (e) { ok(false, "erro inesperado", (e && e.stack) + "\n" + (s ? s.out.slice(-1200) : "")); }
   if (ch) await ch.fechar();
