@@ -228,6 +228,24 @@ const avisos = p => p.js(() => [...document.querySelectorAll("#toasts > *, .toas
       ok(n3 === n2 && n1 <= 8, "depois de acertar, para de mexer (sem soluços na música)", `${n1} ajustes no começo, ${n3 - n2} depois de estável`);
       erros.push(...a.erros, ...b.erros, ...c.erros); await a.fechar(); await b.fechar(); await c.fechar();
     });
+    await parte(11, "Link montado para roubar o login", async () => {
+      const p = await nova("ana", { semCorte: true });
+      await p.ate(() => !!document.querySelector('[data-act="server"]'), 20000);
+      await p.ir(s.url + "/spotify-callback.html?error=" + encodeURIComponent(`<img src=x onerror="window.roubado=localStorage.getItem('nx:token')">`)); await sleep(600);
+      ok(!(await p.js(() => window.roubado)) && !(await p.js(() => !!document.querySelector("#m img"))), "texto do endereço não vira código na página de volta do Spotify");
+      await p.ir(s.url + "/spotify-callback.html?error=access_denied"); await sleep(300);
+      ok(/access_denied/.test(await p.js(() => document.querySelector("#m").textContent)), "e o motivo verdadeiro continua aparecendo");
+      await p.fechar();
+    });
+
+    await parte(12, "Conta aberta em abas demais", async () => {
+      const ks = []; for (let i = 0; i < 25; i++) ks.push(await conectar(s, "duda"));
+      const p = await nova("duda", { semCorte: true, acelera: 8 });
+      ok(!!(await p.ate(() => /muitas abas/.test(document.body.innerText), 9000)), "a tela explica por que não entrou");
+      for (const k of ks) k.close();
+      ok(!!(await p.ate(() => !!document.querySelector('[data-act="server"]'), 9000)), "e entra sozinha quando as outras fecham");
+      erros.push(...p.erros); await p.fechar();
+    });
     ok(!erros.length, "nenhum erro de JavaScript nas páginas", [...new Set(erros)].slice(0, 5).join("\n"));
   } catch (e) { ok(false, "erro inesperado", (e && e.stack) + "\n" + (s ? s.out.slice(-1200) : "")); }
   if (ch) await ch.fechar();
