@@ -16,8 +16,9 @@ const mail = http.createServer((q, r) => { let d = ""; q.on("data", c => (d += c
   let s;
   try {
     await new Promise(r => mail.listen(MAIL, "127.0.0.1", r));
-    const now = Date.now(), nomes = ["ana", "bia", "caio", "duda", "eva", "fabi"];
+    const now = Date.now(), nomes = ["ana", "bia", "caio", "duda", "eva", "fabi", "gil", "hugo"];
     const db = S.dados(nomes);
+    db.admins = ["u_gil"]; db.mods = ["u_hugo"];
     const dm = "d." + ["u_ana", "u_bia"].sort().join(".");
     db.dms[dm] = { id: dm, members: ["u_ana", "u_bia"], created: now };
     db.users.u_ana.rc = { h: codigo("u_ana", "123456"), exp: now + 15 * 60e3, tries: 0, email: "ana@t.local", sent: now - 60e3 };
@@ -135,7 +136,14 @@ const mail = http.createServer((q, r) => { let d = ""; q.on("data", c => (d += c
     const entra = await pedir(A, "voice:join", { channelId: "v1" }), pontos = entra.act.strokes.reduce((t, x) => t + x.p.length, 0);
     ok(pontos <= 200000, "quem entra não baixa uma lousa gigante", `${pontos} números, ${(JSON.stringify(entra.act).length / 1048576).toFixed(1)} MB`);
     ok(entra.act.strokes.length > 100 && entra.act.strokes.at(-1).id === "r1499", "e os traços mais novos continuam lá");
-    for (const x of [A, F, g3]) x.close();
+
+    console.log("10) Senha de quem é da equipe");
+    const adm = await conectar(s, "gil"), sup = await conectar(s, "dono"), nova = { password: "Trocada123" };
+    const q1 = await pedir(adm, "admin:setpass", { userId: "u_hugo", ...nova });
+    ok(/Supremo/.test(q1.error || ""), "um ADM não troca a senha de um Moderador para entrar na conta dele", q1.error || "trocou");
+    const q2 = await pedir(adm, "admin:setpass", { userId: "u_duda", ...nova }), q3 = await pedir(sup, "admin:setpass", { userId: "u_hugo", ...nova });
+    ok(!q2.error && !q3.error, "o ADM continua trocando a de uma pessoa comum, e o ADM Supremo a de qualquer um", q2.error || q3.error);
+    for (const x of [A, F, g3, adm, sup]) x.close();
   } catch (e) { ok(false, "erro inesperado", (e && e.stack) + "\n" + (s ? s.out.slice(-1500) : "")); }
   if (s) await s.parar();
   process.exit(fim());

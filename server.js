@@ -3340,6 +3340,8 @@ io.on("connection", socket => {
     if (!u) fail("Usuário não encontrado.");
     if (isOwnerUser(u) && u.id !== adm.id) fail("Ninguém troca a senha do ADM Supremo.");
     if (isAdmin(u) && u.id !== adm.id && !isOwnerUser(adm)) fail("Não dá para trocar a senha de outro ADM.");
+    // o Moderador baixa os backups, e um ADM comum não: trocando a senha dele, o ADM passava por cima dessa regra
+    if (isMod(u) && !isOwnerUser(adm)) fail("Só o ADM Supremo troca a senha de um Moderador.");
     password = typeof password === "string" ? password : "";
     if (password.length < 8 || password.length > 128 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) fail("A nova senha precisa ter 8+ caracteres, com letras e números.");
     u.salt = crypto.randomBytes(16).toString("hex");
