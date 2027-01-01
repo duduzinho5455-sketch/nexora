@@ -47,7 +47,7 @@ async function abrir(extra = []) {
     const { browserContextId } = await cmd("Target.createBrowserContext");
     const { targetId } = await cmd("Target.createTarget", { url: "about:blank", browserContextId });
     const { sessionId } = await cmd("Target.attachToTarget", { targetId, flatten: true });
-    const p = { erros: [], logs: [], c: (m, a) => cmd(m, a, sessionId) };
+    const p = { erros: [], logs: [], gesto: true, c: (m, a) => cmd(m, a, sessionId) };      // gesto: false = como se ninguém tivesse clicado na página
     sessoes.set(sessionId, (m, a) => {
       if (m === "Runtime.exceptionThrown") { const x = a.exceptionDetails; p.erros.push((x.exception && (x.exception.description || x.exception.value)) || x.text); }
       if (m === "Runtime.consoleAPICalled") p.logs.push(a.type + ": " + a.args.map(y => y.value ?? y.description ?? "").join(" "));
@@ -57,7 +57,7 @@ async function abrir(extra = []) {
     p.ir = async url => { await p.c("Page.navigate", { url }); await p.ate(() => document.readyState !== "loading", 15000); };
     /** Roda uma função na página (aceita async) e devolve o resultado. */
     p.js = async (f, ...args) => {
-      const r = await p.c("Runtime.evaluate", { expression: typeof f === "string" ? f : `(${f})(...${JSON.stringify(args)})`, awaitPromise: true, returnByValue: true, userGesture: true });
+      const r = await p.c("Runtime.evaluate", { expression: typeof f === "string" ? f : `(${f})(...${JSON.stringify(args)})`, awaitPromise: true, returnByValue: true, userGesture: p.gesto });
       if (r.exceptionDetails) throw new Error((r.exceptionDetails.exception && r.exceptionDetails.exception.description) || r.exceptionDetails.text);
       return r.result.value;
     };
