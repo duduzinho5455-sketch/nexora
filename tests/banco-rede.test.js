@@ -131,7 +131,21 @@ const PG = 54451, FIO = 54452, A_ = 4720, B_ = 4721, kb = n => (n / 1024).toFixe
     ok(Date.now() - t1 < 2600, "poucas idas e voltas ao banco para ligar", ((Date.now() - t1) / 1000).toFixed(1) + " s");
     await s7.parar(); longe.parar();
 
-    console.log("8) Tabela de mensagens ilegível na hora de ligar");
+    console.log("8) Troca de banco (OLD_DATABASE_URL): levar tudo para um banco novo, por exemplo o do servidor em casa");
+    const nMsgs = +(await pg.pool.query("SELECT count(*) AS n FROM nexora_msgs")).rows[0].n, destino = await S.banco({ porta: FIO + 2 });
+    await pg.pool.query("INSERT INTO nexora_files (id, data) SELECT 'grande' || i || 'aaaaaaaaaaaa', decode(repeat('ab', 6000000), 'hex') FROM generate_series(1, 12) i");      // 12 arquivos de 6 MB
+    await pg.pool.query("INSERT INTO nexora_backups (id, size, reason, data, sha, enc, ok) VALUES ('nexora-1-manual', 3, 'manual', 'abc', 'f00', true, true)");
+    const s9 = await subir({ porta: B_, env: { ...env, DATABASE_URL: destino.url, OLD_DATABASE_URL: pg.url } }), j = await conectar(s9, "duda");
+    const la = +(await destino.pool.query("SELECT count(*) AS n FROM nexora_msgs").catch(() => ({ rows: [{ n: 0 }] }))).rows[0].n;
+    ok(la === nMsgs, "todas as mensagens vão junto", `${la} de ${nMsgs}`);
+    ok(((await pedir(j, "history", { channelId: "c1" })).messages || []).length >= 10, "e aparecem na conversa");
+    const fa = async p => (await p.query("SELECT count(*) AS n, sum(octet_length(data)) AS b FROM nexora_files")).rows[0], f0 = await fa(pg.pool), f1 = await fa(destino.pool);
+    ok(f0.n === f1.n && f0.b === f1.b, "os arquivos também", `${f1.n} de ${f0.n}`);
+    ok((await destino.pool.query("SELECT enc AND ok AND sha = 'f00' AS certo FROM nexora_backups WHERE id = 'nexora-1-manual'")).rows[0]?.certo === true, "e os backups, sem perder a marca de conferido e criptografado");
+    if (s9.pico()) { console.log(`        memória no pico da cópia: ${s9.pico().toFixed(0)} MB`); ok(s9.pico() < 260, "sem carregar tudo de uma vez na memória", s9.pico().toFixed(0) + " MB"); }
+    j.close(); await s9.parar(); await destino.parar();
+
+    console.log("9) Tabela de mensagens ilegível na hora de ligar");
     await pg.pool.query("ALTER TABLE nexora_msgs RENAME COLUMN data TO data_x");
     const s8 = await S.subir({ porta: B_, env }).then(x => (ligados.push(x), "ligou"), () => "não ligou");
     ok(s8 === "não ligou", "não liga no formato antigo (perderia as mensagens da sessão): sai e tenta de novo", s8);

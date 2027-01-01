@@ -51,6 +51,11 @@ let migratedAt = 0, dbUsed = 0;    // dbUsed: último uso de verdade do banco (a
 const EST = require("./lib/estado");
 const INST = crypto.randomBytes(6).toString("hex"), bootAt = Date.now(), OVERLAP = Number(process.env.DEPLOY_OVERLAP_MS) || 180e3;
 const link = { v: "", last: "{}", read: "{}", readNew: false, wrote: 0, tried: 0, seen: {} };   // v: versão no banco; last: último estado lido ou gravado; read: último estado gravado por outro
+const MSG_TABLE = `CREATE TABLE IF NOT EXISTS nexora_msgs (channel TEXT NOT NULL, id TEXT NOT NULL, ts BIGINT NOT NULL, data JSONB NOT NULL, PRIMARY KEY (channel, id));
+  CREATE INDEX IF NOT EXISTS nexora_msgs_ch_ts_id ON nexora_msgs (channel, ts, id);`;
+// sha, enc e ok: SHA-256 do conteúdo, se está criptografado e se passou na conferência
+const BACKUP_TABLE = `CREATE TABLE IF NOT EXISTS nexora_backups (id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), size INT NOT NULL, reason TEXT NOT NULL DEFAULT '', data BYTEA NOT NULL);
+  ALTER TABLE nexora_backups ADD COLUMN IF NOT EXISTS sha TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS enc BOOLEAN NOT NULL DEFAULT FALSE, ADD COLUMN IF NOT EXISTS ok BOOLEAN NOT NULL DEFAULT FALSE;`;
 const READ_STATE = "SELECT data::text AS j, updated_at::text AS v FROM nexora_state WHERE id = 1";
 const pgBig = (text, values) => pg.query({ text, values, query_timeout: 10 * 60e3 });      // arquivos e backups: podem demorar numa internet lenta
 const people = d => Object.keys((d && d.users) || {}).length;
@@ -86,21 +91,36 @@ async function loadDb() {
         console.log("  Transferência: copiando o banco antigo para o novo…");
         const st = await old.query("SELECT data FROM nexora_state WHERE id = 1");
         if (!st.rows[0]) throw new Error("o banco antigo está vazio");
-        const ids = (await old.query("SELECT id FROM nexora_files")).rows.map(x => x.id);
+        const files = (await old.query("SELECT id, octet_length(data) AS b FROM nexora_files")).rows;
         let n = 0;
-        for (let i = 0; i < ids.length; i += 20) {
-          const part = await old.query("SELECT id, data, created_at FROM nexora_files WHERE id = ANY($1)", [ids.slice(i, i + 20)]);
-          for (const f of part.rows) { await pg.query("INSERT INTO nexora_files (id, data, created_at) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING", [f.id, f.data, f.created_at]); n++; }
+        while (files.length) {                 // em grupos de até 16 MB: a memória do servidor é pequena
+          const ids = [];
+          for (let b = 0; files.length && ids.length < 50 && (!ids.length || b + files[0].b <= 16e6);) { b += files[0].b; ids.push(files.shift().id); }
+          const part = await old.query({ text: "SELECT id, data, created_at FROM nexora_files WHERE id = ANY($1)", values: [ids], query_timeout: 10 * 60e3 });
+          for (const f of part.rows) { await pgBig("INSERT INTO nexora_files (id, data, created_at) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING", [f.id, f.data, f.created_at]); n++; }
         }
-        await pg.query("CREATE TABLE IF NOT EXISTS nexora_backups (id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), size INT NOT NULL, reason TEXT NOT NULL DEFAULT '', data BYTEA NOT NULL)");
+        // mensagens: têm tabela própria desde 11/2026. Sem isto, a troca de banco levava as contas e deixava todas as conversas para trás
+        let nm = 0;
+        if ((await old.query("SELECT to_regclass('nexora_msgs') AS t")).rows[0].t) {
+          await pg.query(MSG_TABLE);
+          for (let last = null; ;) {
+            const r = await old.query("SELECT channel, ts, id, data FROM nexora_msgs" + (last ? " WHERE (channel, ts, id) > ($1, $2, $3)" : "") + " ORDER BY channel, ts, id LIMIT 1000", last ? [last.channel, last.ts, last.id] : []);
+            if (!r.rows.length) break;
+            await msgUpsert(pg, r.rows.map(x => ({ c: x.channel, id: x.id, m: x.data })));
+            nm += r.rows.length; last = r.rows.at(-1);
+          }
+          const got = +(await pg.query("SELECT count(*) AS n FROM nexora_msgs")).rows[0].n;
+          if (got < nm) throw new Error(`conferência das mensagens falhou (${got} de ${nm})`);
+        }
+        await pg.query(BACKUP_TABLE);
         let nb = 0;
         if ((await old.query("SELECT to_regclass('nexora_backups') AS t")).rows[0].t) {
-          for (const b of (await old.query("SELECT * FROM nexora_backups")).rows) { await pg.query("INSERT INTO nexora_backups (id, created_at, size, reason, data) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO NOTHING", [b.id, b.created_at, b.size, b.reason, b.data]); nb++; }
+          for (const b of (await old.query("SELECT * FROM nexora_backups")).rows) { await pgBig("INSERT INTO nexora_backups (id, created_at, size, reason, data, sha, enc, ok) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (id) DO NOTHING", [b.id, b.created_at, b.size, b.reason, b.data, b.sha || "", !!b.enc, !!b.ok]); nb++; }
         }
         // o estado vai por último: se algo falhar antes, o próximo boot tenta de novo do zero
         await pg.query("INSERT INTO nexora_state (id, data, updated_at) VALUES (1, $1::jsonb, NOW()) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()", [JSON.stringify(st.rows[0].data)]);
         migratedAt = Date.now();
-        console.log(`  Transferência concluída: ${n} arquivos, ${nb} backups e todas as contas e mensagens.`);
+        console.log(`  Transferência concluída: ${n} arquivos, ${nb} backups, ${nm} mensagens e todas as contas.`);
       } finally { await old.end().catch(() => {}); }
       row = (await pg.query(READ_STATE)).rows[0]; data = JSON.parse(row.j);
     }
@@ -252,16 +272,14 @@ function stateForDb() {
 // Boot: cria a tabela, faz a migração UMA vez (com backup antes e conferência depois) e carrega a memória
 async function msgInit() {
   if (!pg) return;
-  const TABLE = `CREATE TABLE IF NOT EXISTS nexora_msgs (channel TEXT NOT NULL, id TEXT NOT NULL, ts BIGINT NOT NULL, data JSONB NOT NULL, PRIMARY KEY (channel, id));
-    CREATE INDEX IF NOT EXISTS nexora_msgs_ch_ts_id ON nexora_msgs (channel, ts, id);`;
   // memória: as últimas de cada canal vêm da tabela (é ela que manda)
   const LAST = `SELECT channel, data FROM (
        SELECT channel, data, ts, id, row_number() OVER (PARTITION BY channel ORDER BY ts DESC, id DESC) AS rn FROM nexora_msgs
      ) x WHERE rn <= ${HISTORY_KEEP} ORDER BY channel, ts, id`;
   let last = null;
-  if (db.migrations.includes(MSG_MIG)) last = (await pg.query(TABLE + LAST)).at(-1).rows;
+  if (db.migrations.includes(MSG_MIG)) last = (await pg.query(MSG_TABLE + LAST)).at(-1).rows;
   else {
-    await pg.query(TABLE);
+    await pg.query(MSG_TABLE);
     // 1) cópia de segurança completa ANTES (sem backup, não migra: tenta de novo no próximo boot)
     try { await backupNow("antes-msgs"); }
     catch (e) { console.error("  Mensagens: backup antes da migração falhou — continua no formato antigo:", e.message); return; }
@@ -1306,9 +1324,7 @@ const backupState = { last: 0, running: false, lastMail: null, lastError: null, 
 async function backupInit() {
   if (backupBlocked()) console.error("[CRÍTICO] " + NO_KEY);
   if (pg) {
-    // sha, enc e ok: SHA-256 do conteúdo, se está criptografado e se passou na conferência
-    await pg.query(`CREATE TABLE IF NOT EXISTS nexora_backups (id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), size INT NOT NULL, reason TEXT NOT NULL DEFAULT '', data BYTEA NOT NULL);
-      ALTER TABLE nexora_backups ADD COLUMN IF NOT EXISTS sha TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS enc BOOLEAN NOT NULL DEFAULT FALSE, ADD COLUMN IF NOT EXISTS ok BOOLEAN NOT NULL DEFAULT FALSE;`);
+    await pg.query(BACKUP_TABLE);
   } else fs.mkdirSync(BACKUP_DIR, { recursive: true });
   const list = await backupList();
   backupState.last = list.length ? list[0].at : 0;
@@ -4015,31 +4031,32 @@ function runMigrations() {
   console.log(`  Migração ${NEXOS_MIGRATION}: ${ended} sessões encerradas, ${sent} notificações enviadas.`);
 }
 
-/* Atualização de dezembro/2026: põe os jogos novos no catálogo e fixa o aviso (cada pessoa vê uma vez, ao abrir).
+/* Atualização com aviso: fixa o aviso (cada pessoa vê uma vez, ao abrir) e notifica quem ativou as notificações.
    A versão nova do site é obrigatória e entra sozinha: veja forceUpdate() no app.js. */
-const GAMES_ID = "2026-12-jogos-e-calls", UPDATE_ID = "2026-12-musica-e-tela";
+const GAMES_ID = "2026-12-jogos-e-calls", UPDATE_ID = "2027-01-estabilidade";
+const OLD_NOTICES = ["nexos-1", GAMES_ID, "2026-12-musica-e-tela"];      // avisos de atualizações passadas: podem ser trocados
 const UPDATE_ANNOUNCE = {
-  title: "A Auryx foi atualizada",
-  text: `Você já está na versão nova. O que mudou:
+  title: "Auryx mais estável e segura",
+  text: `Você já está na versão nova. O que melhorou:
 
-🎵 Música na call num lugar só: YouTube e Spotify na mesma fila, que toca igual para todo mundo. Dá para arrastar, pular e tirar músicas.
+🎧 Se a ligação com alguém cair na call, a tela avisa e a voz volta sozinha.
 
-💾 Playlists do servidor: monte a fila, salve com um nome e toque de novo outro dia.
+🎤 Microfone pausado pelo celular ou pelo PC agora religa sozinho.
 
-🖥️ Transmissão de tela: o modo Automático deixa o texto nítido quando a tela está parada e a imagem fluida quando tem movimento. Se a internet trocar no meio da call, ela tenta voltar sozinha.
+📷 A câmera não fica mais acesa se você sair da call enquanto ela abre.
 
-🎮 Dez jogos novos na aba Jogos: Damas, Quatro em Linha, Cobra Neon, Sudoku, Palavra Secreta e mais.
+💬 Dá para mandar mensagens de até 3.000 letras, e mais nos planos.
 
-🎧 Se a internet cair ou o servidor reiniciar, você volta para a call sozinho, com a câmera e a tela que estavam ligadas.
+🎮 "Ativar controles" voltou a funcionar no app de PC.
 
-🔐 Login mais protegido e visual novo no app e no site.
+🔐 Contas mais protegidas contra quem tenta adivinhar a senha.
 
-Usa o app de Windows? Baixe a versão nova em auryxnexos.com.br/site para o avatar aparecer na sobreposição dos jogos.`
+Não precisa baixar nada. Se algo der errado, fale com a equipe.`
 };
 function runUpdate() {
   if (db.migrations.includes(UPDATE_ID)) return;
   const cur = db.settings.announce;
-  let reason = "Atualização de dezembro: música unificada, playlists e transmissão";
+  let reason = "Atualização de janeiro de 2027: estabilidade das calls e segurança";
   if (!db.migrations.includes(GAMES_ID)) {
     const n = JOGOS.acrescentar(db.games);
     const b9 = db.games.find(g => g.id === "bunker9");
@@ -4048,9 +4065,11 @@ function runUpdate() {
     reason += `, ${n} jogos novos no catálogo`;
   }
   // não passa por cima de um aviso que um ADM tenha escrito
-  if (!cur || cur.id === GAMES_ID || db.migrations.at(-1) === GAMES_ID) db.settings.announce = { id: UPDATE_ID, ...UPDATE_ANNOUNCE, by: "Equipe Auryx", at: Date.now() };
+  const mine = !cur || OLD_NOTICES.includes(cur.id);
+  if (mine) db.settings.announce = { id: UPDATE_ID, ...UPDATE_ANNOUNCE, by: "Equipe Auryx", at: Date.now() };
   db.migrations.push(UPDATE_ID);
-  db.audit.push({ at: Date.now(), admin: "", action: "migration", target: "", details: { reason } });
+  const sent = mine ? pushAll({ title: UPDATE_ANNOUNCE.title, body: "Calls que voltam sozinhas, microfone e câmera corrigidos e contas mais protegidas. Toque para ver.", url: "/", tag: UPDATE_ID }) : 0;
+  db.audit.push({ at: Date.now(), admin: "", action: "migration", target: "", details: { reason: `${reason}${mine ? `, aviso fixado e ${sent} notificações` : ", aviso não trocado (há um escrito por um ADM)"}` } });
   save();
 }
 
@@ -4065,7 +4084,7 @@ loadDb().then(async () => {
   // cópia de segurança antes de mexer em tudo (só na primeira vez)
   if (!db.migrations.includes(NEXOS_MIGRATION)) { try { await backupNow("antes da atualização Nexos"); } catch (e) { console.error("Backup antes da migração:", e.message); } }
   try { runMigrations(); } catch (e) { console.error("Migração falhou:", e); }
-  try { runUpdate(); } catch (e) { console.error("Atualização 2026-12 falhou:", e); }
+  try { runUpdate(); } catch (e) { console.error("Atualização com aviso falhou:", e); }
   // SanTHsz vira Moderador (uma vez só; se a conta ainda não existir, tenta de novo no próximo boot)
   try {
     const M = "2026-11-mod-santhsz", id = byName.get("santhsz");
