@@ -45,23 +45,41 @@ const db = { users: {}, sessions: {}, servers: {}, invites: {}, messages: {}, dm
 const byName = new Map();          // nome em minúsculas -> id do usuário
 const chanIndex = new Map();       // id do canal -> id do servidor
 
-let migratedAt = 0;
+let migratedAt = 0, dbUsed = 0;    // dbUsed: último uso de verdade do banco (a medição do painel não conta)
+/* Duas cópias do servidor no ar ao mesmo tempo (todo deploy tem cerca de 1 minuto disso): a gravação só vale se ninguém
+   gravou depois da versão que este servidor conhece; se gravou, as duas versões são juntadas (lib/estado.js). */
+const EST = require("./lib/estado");
+const INST = crypto.randomBytes(6).toString("hex"), bootAt = Date.now(), OVERLAP = Number(process.env.DEPLOY_OVERLAP_MS) || 180e3;
+const link = { v: "", last: "{}", read: "{}", readNew: false, wrote: 0, tried: 0, seen: {} };   // v: versão no banco; last: último estado lido ou gravado; read: último estado gravado por outro
+const READ_STATE = "SELECT data::text AS j, updated_at::text AS v FROM nexora_state WHERE id = 1";
+const pgBig = (text, values) => pg.query({ text, values, query_timeout: 10 * 60e3 });      // arquivos e backups: podem demorar numa internet lenta
+const people = d => Object.keys((d && d.users) || {}).length;
+function reindex() {
+  byName.clear(); byEmail.clear(); chanIndex.clear();
+  for (const u of Object.values(db.users)) { byName.set(u.username.toLowerCase(), u.id); if (u.email) byEmail.set(u.email, u.id); }
+  for (const s of Object.values(db.servers)) for (const c of s.channels) chanIndex.set(c.id, s.id);
+  refreshAdmins();
+}
 async function loadDb() {
   if (DATABASE_URL) {
     const { Pool } = require("pg");
     const sslOf = url => process.env.NODE_ENV === "production" || /render\.com|neon\.tech|supabase|sslmode=require/.test(url) ? { rejectUnauthorized: false } : false;
     const ssl = sslOf(DATABASE_URL);
-    pg = new Pool({ connectionString: DATABASE_URL, ssl, max: 3, idleTimeoutMillis: 30000 });
+    // com prazo: uma conexão que morre calada (sem aviso da rede) prendia a gravação para sempre
+    const wait = Number(process.env.DB_TIMEOUT_MS) || 60000;
+    pg = new Pool({ connectionString: DATABASE_URL, ssl, max: 3, idleTimeoutMillis: 30000, keepAlive: true, connectionTimeoutMillis: Math.min(30000, wait), query_timeout: wait });
+    pg.on("acquire", () => { dbUsed = Date.now(); });
     // O Neon/Render fecham conexões paradas. Sem este aviso, o "pg" dispara um erro não tratado e o
     // servidor inteiro cai (chat, voz, tudo). Com ele, a conexão ruim é descartada e o pool abre outra.
     pg.on("error", e => console.error("[banco] conexão parada caiu (o servidor abre outra):", e.message));
-    await pg.query("CREATE TABLE IF NOT EXISTS nexora_state (id INT PRIMARY KEY, data JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
-    await pg.query("CREATE TABLE IF NOT EXISTS nexora_files (id TEXT PRIMARY KEY, data BYTEA NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
+    // tabelas e estado numa ida só: o banco fica em outro país, cada ida e volta custa uns 0,2 s na hora de ligar
+    let row = (await pg.query(`CREATE TABLE IF NOT EXISTS nexora_state (id INT PRIMARY KEY, data JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
+      CREATE TABLE IF NOT EXISTS nexora_files (id TEXT PRIMARY KEY, data BYTEA NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()); ${READ_STATE}`)).at(-1).rows[0];
+    let data = row ? JSON.parse(row.j) : null;
     // Troca de banco: com OLD_DATABASE_URL definido e o banco novo vazio, copia tudo do antigo (uma vez só)
     const OLD = process.env.OLD_DATABASE_URL || "";
     // "vazio" = sem linha ou sem nenhuma conta (um app que ligou vazio por engano grava um estado sem usuários)
-    const cur = (await pg.query("SELECT jsonb_typeof(data->'users') AS t, (SELECT count(*) FROM jsonb_object_keys(COALESCE(data->'users','{}'::jsonb))) AS n FROM nexora_state WHERE id = 1")).rows[0];
-    if (OLD && OLD !== DATABASE_URL && (!cur || !(+cur.n > 0))) {
+    if (OLD && OLD !== DATABASE_URL && !people(data)) {
       const old = new Pool({ connectionString: OLD, ssl: sslOf(OLD), max: 2 });
       old.on("error", e => console.error("[banco antigo]", e.message));
       try {
@@ -84,16 +102,20 @@ async function loadDb() {
         migratedAt = Date.now();
         console.log(`  Transferência concluída: ${n} arquivos, ${nb} backups e todas as contas e mensagens.`);
       } finally { await old.end().catch(() => {}); }
+      row = (await pg.query(READ_STATE)).rows[0]; data = JSON.parse(row.j);
     }
-    const r = await pg.query("SELECT data FROM nexora_state WHERE id = 1");
     // trava: banco vazio sem OLD_DATABASE_URL = provável troca de banco mal configurada; não liga vazio
-    if ((!r.rows[0] || !Object.keys(r.rows[0].data.users || {}).length) && process.env.ALLOW_EMPTY_DB !== "1") {
+    if (!people(data) && process.env.ALLOW_EMPTY_DB !== "1") {
       console.error(OLD ? "  ERRO: OLD_DATABASE_URL é igual ao DATABASE_URL." : "  ERRO: o banco está VAZIO e OLD_DATABASE_URL não está definido.");
       console.error("  Para copiar do banco antigo: coloque o endereço dele em OLD_DATABASE_URL. Para começar do zero de propósito: ALLOW_EMPTY_DB=1.");
       process.exit(1);
     }
     if (OLD) console.log(OLD === DATABASE_URL ? "  Aviso: OLD_DATABASE_URL igual ao DATABASE_URL." : "  OLD_DATABASE_URL definido (já transferido; pode remover).");
-    if (r.rows[0]) Object.assign(db, r.rows[0].data);
+    if (row) {
+      const { sync, ...rest } = data;
+      Object.assign(db, rest);
+      link.v = row.v; link.last = link.read = row.j; link.readNew = !!sync; link.seen = (sync && sync.seen) || {};
+    }
     console.log("  Banco: PostgreSQL");
   } else {
     fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -130,9 +152,7 @@ async function loadDb() {
   db.metrics = Array.isArray(db.metrics) ? db.metrics : [];
   // conversas antigas com a Aury guardavam até 200 mensagens por pessoa; agora ficam as últimas 80
   for (const st of Object.values(db.ai || {})) if (st && Array.isArray(st.msgs) && st.msgs.length > 80) st.msgs.splice(0, st.msgs.length - 80);
-  refreshAdmins();
-  for (const u of Object.values(db.users)) { byName.set(u.username.toLowerCase(), u.id); if (u.email) byEmail.set(u.email, u.id); }
-  for (const s of Object.values(db.servers)) for (const c of s.channels) chanIndex.set(c.id, s.id);
+  reindex();
   purgeSessions();
 }
 // apaga sessões vencidas (no boot e de hora em hora)
@@ -158,6 +178,7 @@ const MSG_STATE_KEEP = 50;
 let msgDb = false;                         // true depois que a migração terminou e foi conferida
 const msgDirty = new Map();                // "canal\nid" -> { c, id, m } (m = null: apagar)
 const chanDrop = new Set();                // canais apagados (some tudo da tabela)
+const inTable = new Set();                 // mensagens do último dia que já vieram da tabela (só durante a troca de versão)
 const msgKey = (cid, id) => cid + "\n" + id;
 function msgPut(cid, m) { if (msgDb && m && m.id) msgDirty.set(msgKey(cid, m.id), { c: cid, id: m.id, m }); }
 function msgDel(cid, id) { if (msgDb && id) msgDirty.set(msgKey(cid, id), { c: cid, id, m: null }); }
@@ -192,12 +213,16 @@ async function msgUpsert(client, rows) {
       [part.map(x => x.c), part.map(x => x.id), part.map(x => Number(x.m.ts) || 0), part.map(x => JSON.stringify(x.m))]);
   }
 }
-async function flushMsgs() {
+// Uma gravação de mensagens por vez: o backup também chama, e a versão antiga de uma mensagem não pode chegar depois da nova
+let msgTurn = Promise.resolve();
+function flushMsgs() { const p = msgTurn.then(writeMsgs); msgTurn = p.catch(() => {}); return p; }
+async function writeMsgs() {
   if (!msgDb || (!msgDirty.size && !chanDrop.size)) return;
   // conecta ANTES de tirar da fila: com o banco fora do ar, nada sai da fila (antes a mensagem se perdia)
   const client = await pg.connect();
   const items = [...msgDirty.values()], drops = [...chanDrop];
   msgDirty.clear(); chanDrop.clear();
+  let bad = false;
   try {
     await client.query("BEGIN");
     if (drops.length) await client.query("DELETE FROM nexora_msgs WHERE channel = ANY($1::text[])", [drops]);
@@ -213,8 +238,9 @@ async function flushMsgs() {
     // volta para a fila sem passar por cima do que mudou enquanto gravava
     for (const x of items) { const k = msgKey(x.c, x.id); if (!msgDirty.has(k)) msgDirty.set(k, x); }
     for (const c of drops) chanDrop.add(c);
+    bad = true;
     throw e;
-  } finally { client.release(); }
+  } finally { client.release(bad); }          // conexão que falhou no meio não volta para o uso
 }
 // estado gravado no JSON: tudo, mas só as últimas 50 mensagens de cada canal (o resto está na tabela)
 function stateForDb() {
@@ -226,9 +252,16 @@ function stateForDb() {
 // Boot: cria a tabela, faz a migração UMA vez (com backup antes e conferência depois) e carrega a memória
 async function msgInit() {
   if (!pg) return;
-  await pg.query("CREATE TABLE IF NOT EXISTS nexora_msgs (channel TEXT NOT NULL, id TEXT NOT NULL, ts BIGINT NOT NULL, data JSONB NOT NULL, PRIMARY KEY (channel, id))");
-  await pg.query("CREATE INDEX IF NOT EXISTS nexora_msgs_ch_ts_id ON nexora_msgs (channel, ts, id)");
-  if (!db.migrations.includes(MSG_MIG)) {
+  const TABLE = `CREATE TABLE IF NOT EXISTS nexora_msgs (channel TEXT NOT NULL, id TEXT NOT NULL, ts BIGINT NOT NULL, data JSONB NOT NULL, PRIMARY KEY (channel, id));
+    CREATE INDEX IF NOT EXISTS nexora_msgs_ch_ts_id ON nexora_msgs (channel, ts, id);`;
+  // memória: as últimas de cada canal vêm da tabela (é ela que manda)
+  const LAST = `SELECT channel, data FROM (
+       SELECT channel, data, ts, id, row_number() OVER (PARTITION BY channel ORDER BY ts DESC, id DESC) AS rn FROM nexora_msgs
+     ) x WHERE rn <= ${HISTORY_KEEP} ORDER BY channel, ts, id`;
+  let last = null;
+  if (db.migrations.includes(MSG_MIG)) last = (await pg.query(TABLE + LAST)).at(-1).rows;
+  else {
+    await pg.query(TABLE);
     // 1) cópia de segurança completa ANTES (sem backup, não migra: tenta de novo no próximo boot)
     try { await backupNow("antes-msgs"); }
     catch (e) { console.error("  Mensagens: backup antes da migração falhou — continua no formato antigo:", e.message); return; }
@@ -252,14 +285,11 @@ async function msgInit() {
     msgDb = true;
     save();
     console.log(`  Mensagens: ${rows.length} copiadas e conferidas na tabela nexora_msgs.`);
-  } else msgDb = true;
-  // 4) memória: as últimas de cada canal vêm da tabela (é ela que manda agora)
-  const r = await pg.query(
-    `SELECT channel, data FROM (
-       SELECT channel, data, ts, id, row_number() OVER (PARTITION BY channel ORDER BY ts DESC, id DESC) AS rn FROM nexora_msgs
-     ) x WHERE rn <= $1 ORDER BY channel, ts, id`, [HISTORY_KEEP]);
-  const fresh = {};
-  for (const row of r.rows) (fresh[row.channel] || (fresh[row.channel] = [])).push(row.data);
+    last = (await pg.query(LAST)).rows;
+  }
+  msgDb = true;
+  const fresh = {}, day = bootAt - 86400e3;
+  for (const row of last) { (fresh[row.channel] || (fresh[row.channel] = [])).push(row.data); if (row.data.ts > day) inTable.add(row.data.id); }
   db.messages = fresh;
 }
 // envios repetidos (mesmo "nonce"): o app tenta de novo quando a conexão cai; a mensagem não pode duplicar
@@ -277,16 +307,76 @@ function rememberNonce(uid, cid, nonce, id) {
 setInterval(() => { const old = Date.now() - 15 * 60e3; for (const [u, m] of nonces) { for (const [k, x] of m) if (x.at < old) m.delete(k); if (!m.size) nonces.delete(u); } }, 5 * 60e3).unref();
 
 async function writeDb() {
-  if (pg) await flushMsgs();
-  const json = JSON.stringify(msgDb ? stateForDb() : db);
-  if (pg) {
-    // nunca troca um banco com contas por um sem contas (ex.: uma instância antiga que ligou vazia sendo desligada)
-    const empty = !Object.keys(db.users || {}).length;
-    await pg.query("INSERT INTO nexora_state (id, data, updated_at) VALUES (1, $1::jsonb, NOW()) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()" + (empty ? " WHERE (SELECT count(*) FROM jsonb_object_keys(COALESCE(nexora_state.data->'users','{}'::jsonb))) = 0" : ""), [json]);
-  } else {
+  if (!pg) {
     const tmp = DB_FILE + ".tmp";
-    await fsp.writeFile(tmp, json);
+    await fsp.writeFile(tmp, JSON.stringify(db));
     await fsp.rename(tmp, DB_FILE);
+    return;
+  }
+  for (let i = 0; i < 5; i++) {
+    dirty = false; lazy = 0;
+    const n = ++link.tried, seen = Object.fromEntries([...Object.entries(link.seen).filter(([k]) => k !== INST).slice(-4), [INST, n]]);
+    const json = JSON.stringify({ ...(msgDb ? stateForDb() : db), sync: { by: INST, seen } });
+    // nunca troca um banco com contas por um sem contas (ex.: uma instância antiga que ligou vazia sendo desligada)
+    const empty = people(db) ? "" : " AND (SELECT count(*) FROM jsonb_object_keys(COALESCE(nexora_state.data->'users','{}'::jsonb))) = 0";
+    const r = link.v
+      ? await pg.query("UPDATE nexora_state SET data = $1::jsonb, updated_at = clock_timestamp() WHERE id = 1 AND updated_at = $2::timestamptz" + empty + " RETURNING updated_at::text AS v", [json, link.v])
+      : await pg.query("INSERT INTO nexora_state (id, data, updated_at) VALUES (1, $1::jsonb, clock_timestamp()) ON CONFLICT (id) DO NOTHING RETURNING updated_at::text AS v", [json]);
+    if (r.rows[0]) { link.v = r.rows[0].v; link.last = json; link.wrote = n; return; }
+    if (!(await joinDb()) && empty) return console.error("[banco] este servidor está sem nenhuma conta e o banco tem: nada foi gravado por cima.");
+  }
+  throw new Error("outra cópia do servidor está gravando ao mesmo tempo");
+}
+// Outra cópia do servidor gravou: lê o que ela deixou e junta com o que está na memória. false = nada novo.
+async function joinDb() {
+  const row = (await pg.query(READ_STATE)).rows[0];
+  if (!row) { link.v = ""; return true; }
+  if (row.v === link.v) return false;
+  const { sync, ...theirs } = JSON.parse(row.j);
+  link.v = row.v;
+  if (sync && sync.by === INST) { link.last = row.j; link.wrote = sync.seen[INST]; return true; }      // era a minha própria gravação: a resposta é que se perdeu no caminho
+  // a outra cópia viu a minha última gravação? Então a origem comum é ela. Senão (versão antiga do servidor, que grava por cima
+  // sem olhar), a origem é o último estado que li dela.
+  const whole = !!sync && (sync.seen[INST] || 0) >= link.wrote, { sync: _, ...base } = JSON.parse(whole ? link.last : link.read);
+  if (msgDb) { delete theirs.messages; delete base.messages; }          // as mensagens têm tabela própria: veja pullMsgs
+  const sure = whole || (!sync && !link.readNew);
+  if (!sure && theirs.sessions) EST.merge(base.sessions, db.sessions, theirs.sessions);       // na dúvida, só quem saiu da conta continua fora
+  EST.merge(base, db, theirs, sure);
+  link.last = link.read = row.j; link.readNew = !!sync;
+  for (const [k, n] of Object.entries((sync && sync.seen) || {})) link.seen[k] = Math.max(n, link.seen[k] || 0);
+  reindex();
+  const { messages, ...mine } = db;
+  if (!EST.same(msgDb ? mine : db, theirs)) dirty = true;               // tenho coisas que ela não tem: grava a junção
+  console.log("[banco] outra cópia do servidor gravou (troca de versão): as mudanças das duas foram juntadas.");
+  return true;
+}
+// salas do Socket.IO que acompanham uma conversa
+function roomsOf(cid) {
+  if (cid.startsWith("t.")) { const o = db.orders[cid.slice(2)]; return o ? ["u:" + o.uid, "admins"] : []; }
+  if (cid.startsWith("d.") || cid.startsWith("g.")) { const d = db.dms[cid]; return d ? d.members.map(x => "u:" + x) : []; }
+  return chanIndex.has(cid) ? ["s:" + chanIndex.get(cid)] : [];
+}
+// Mensagens do último dia mandadas, editadas ou apagadas na outra cópia: entram na memória (antes só apareciam no reinício seguinte)
+async function pullMsgs() {
+  const day = bootAt - 86400e3, MAX = 5000, r = await pg.query(`SELECT channel, data FROM nexora_msgs WHERE ts > $1 ORDER BY ts, id LIMIT ${MAX}`, [day]);
+  const chans = new Map(), tell = (cid, ev, d) => { const to = roomsOf(cid); if (to.length) io.to(to).emit(ev, { channelId: cid, ...d }); };
+  for (const x of r.rows) { if (!chans.has(x.channel)) chans.set(x.channel, new Map()); chans.get(x.channel).set(x.data.id, x.data); }
+  for (const [cid, rows] of chans) {
+    const list = db.messages[cid] || (db.messages[cid] = []), have = new Map(list.map(m => [m.id, m])), n = list.length;
+    for (const [id, m] of rows) {
+      const old = have.get(id);
+      inTable.add(id);
+      if (msgDirty.has(msgKey(cid, id)) || chanDrop.has(cid)) continue;            // a minha versão ainda vai ser gravada
+      if (!old) { list.push(m); tell(cid, "msg", { serverId: chanIndex.get(cid) || null, m }); }
+      else if (!EST.same(old, m)) { for (const k of Object.keys(old)) if (!(k in m)) delete old[k]; Object.assign(old, m); tell(cid, "msg:update", { m: old }); }
+    }
+    if (list.length > n) list.sort((a, b) => a.ts - b.ts || (a.id < b.id ? -1 : 1));
+    if (list.length > HISTORY_KEEP) list.splice(0, list.length - HISTORY_KEEP);
+  }
+  if (r.rows.length < MAX) for (const [cid, list] of Object.entries(db.messages)) for (let i = list.length - 1; i >= 0 && list[i].ts > day; i--) {
+    const { id } = list[i];
+    if (!inTable.has(id) || msgDirty.has(msgKey(cid, id)) || (chans.has(cid) && chans.get(cid).has(id))) continue;
+    list.splice(i, 1); tell(cid, "msg:delete", { id });
   }
 }
 
@@ -297,7 +387,7 @@ const fileCacheMem = new Map();   // cache pequeno dos arquivos mais vistos (eco
 let fileCacheBytes = 0;
 function uncache(id) { const b = fileCacheMem.get(id); if (b) { fileCacheMem.delete(id); fileCacheBytes -= b.length; } }
 async function putFileData(id, buf) {
-  if (pg) await pg.query("INSERT INTO nexora_files (id, data) VALUES ($1, $2)", [id, buf]);
+  if (pg) await pgBig("INSERT INTO nexora_files (id, data) VALUES ($1, $2)", [id, buf]);
   else { await fsp.mkdir(FILES_DIR, { recursive: true }); await fsp.writeFile(path.join(FILES_DIR, id), buf); }
 }
 /* Limpeza diária: apaga arquivos que nada mais usa (mensagem apagada, servidor excluído, avatar trocado).
@@ -332,7 +422,7 @@ async function cleanOrphanFiles() {
   if (!dead.length) { fileGc.last = Date.now(); return 0; }
   if (pg) {
     for (let i = 0; i < dead.length; i += 200) await pg.query("DELETE FROM nexora_files WHERE id = ANY($1)", [dead.slice(i, i + 200)]);
-    pg.query("VACUUM nexora_files").catch(() => {});
+    pgBig("VACUUM nexora_files").catch(e => console.error("  Limpeza: o banco não liberou o espaço agora:", e.message));
   } else for (const id of dead) try { fs.unlinkSync(path.join(FILES_DIR, id)); } catch {}
   for (const id of dead) { delete db.files[id]; uncache(id); }
   Object.assign(fileGc, { last: Date.now(), removed: fileGc.removed + dead.length, bytes: fileGc.bytes + bytes });
@@ -400,26 +490,56 @@ async function sendSlices(res, id, from, to, first) {
   res.end();
 }
 
-let saveTimer = null, saving = false, dirty = false;
-function save() {
-  dirty = true;
-  if (!saveTimer) saveTimer = setTimeout(flush, 1000);
+let saveTimer = null, saveAt = 0, saving = false, dirty = false, lazy = 0, syncWait = null, syncAt = 0;
+function saveIn(ms) {
+  const at = Date.now() + ms;
+  if (saveTimer && saveAt <= at) return;
+  clearTimeout(saveTimer);
+  saveAt = at; saveTimer = setTimeout(flush, ms);
+}
+function save() { dirty = true; saveIn(1000); }
+// Só mensagens mudaram: elas vão para a tabela em 1 s, e o estado inteiro (que não mudou) espera até 1 minuto.
+// Antes, cada mensagem regravava todas as contas e servidores.
+function saveMsgs() {
+  if (!msgDb) return save();
+  if (!lazy) lazy = Date.now() + 60e3;
+  saveIn(1000);
+}
+// Confere se a outra cópia do servidor gravou algo (só nos primeiros minutos depois de ligar). Resolve quando terminar.
+function syncNow() {
+  if (!syncWait) { let go; const p = new Promise(r => { go = r; }); syncWait = { p, go }; saveIn(0); }
+  return syncWait.p;
+}
+async function syncDb() {
+  const r = await pg.query("SELECT updated_at::text AS v FROM nexora_state WHERE id = 1");
+  if (r.rows[0] && r.rows[0].v !== link.v) await joinDb();
+  if (msgDb) await pullMsgs();
+  syncAt = Date.now();
 }
 async function flush() {
   saveTimer = null;
-  if (saving) { saveTimer = setTimeout(flush, 400); return; }
-  if (!dirty) return;
-  saving = true; dirty = false;
-  const t0 = Date.now();
+  if (saving) return saveIn(400);
+  if (!dirty && !lazy && !syncWait) return;
+  saving = true;
+  const t0 = Date.now(), wait = syncWait;
+  let full = false;
+  syncWait = null;
   try {
-    await writeDb();
+    if (pg) await flushMsgs();
+    if (wait && pg) await syncDb();
+    full = dirty || (lazy > 0 && Date.now() >= lazy);
+    if (full) { dirty = false; lazy = 0; await writeDb(); }
     health.lastSave = Date.now(); health.saveMs = health.lastSave - t0; health.saveFails = 0;
   } catch (e) {
     console.error("Falha ao salvar:", e.message);
     health.saveFails++; health.saveErr = String(e.message || e).slice(0, 200); health.saveErrAt = Date.now();
-    dirty = true;
-    if (!saveTimer) saveTimer = setTimeout(flush, 3000);
-  } finally { saving = false; }
+    if (full) dirty = true;
+    saveIn(3000);
+  } finally {
+    saving = false;
+    if (wait) wait.go();
+    if (!saveTimer && (dirty || lazy)) saveIn(dirty ? 1000 : Math.max(1000, lazy - Date.now()));
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -479,13 +599,20 @@ function alertSet(key, bad, text) {
     if (owner && a.sent) pushTo(owner.id, { title: "✅ Auryx: voltou ao normal", body: a.text.slice(0, 160), url: "/?abrir=admin", tag: "alert:" + key });
   }
 }
+const HEALTH_EVERY = Number(process.env.HEALTH_EVERY_MS) || 60e3;
+async function dbPing() {
+  const t0 = Date.now(), used = dbUsed;
+  try { await pg.query("SELECT 1"); health.dbOk = true; health.dbMs = Date.now() - t0; health.dbErr = ""; health.dbFails = 0; }
+  catch (e) { health.dbOk = false; health.dbErr = String(e.message || e).slice(0, 200); health.dbFails++; }
+  health.dbAt = Date.now(); dbUsed = used;
+}
 async function healthTick() {
-  // banco: um SELECT 1 com tempo medido
+  // Banco: só mede quando ele já está acordado (ou com problema). Uma consulta por minuto, dia e noite, não deixava o
+  // Neon dormir e gastava quase toda a cota grátis de horas do mês; sem cota, o banco para e o app sai do ar.
   if (pg) {
-    const t0 = Date.now();
-    try { await pg.query("SELECT 1"); health.dbOk = true; health.dbMs = Date.now() - t0; health.dbErr = ""; health.dbFails = 0; }
-    catch (e) { health.dbOk = false; health.dbErr = String(e.message || e).slice(0, 200); health.dbFails++; }
-    health.dbAt = Date.now();
+    const awake = Date.now() - dbUsed < HEALTH_EVERY;
+    if (awake || health.dbFails || !health.dbAt) await dbPing();
+    if (awake && health.dbOk && (!storageCache || Date.now() - storageCache.at > 3600e3)) await storageInfo();      // espaço usado: o alerta de banco cheio depende disto
   }
   // lentidão do servidor (atraso do event loop) no último minuto
   health.loopP99 = Math.round(loopMon.percentile(99) / 1e6); health.loopMean = Math.round(loopMon.mean / 1e6);
@@ -1179,9 +1306,9 @@ const backupState = { last: 0, running: false, lastMail: null, lastError: null, 
 async function backupInit() {
   if (backupBlocked()) console.error("[CRÍTICO] " + NO_KEY);
   if (pg) {
-    await pg.query("CREATE TABLE IF NOT EXISTS nexora_backups (id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), size INT NOT NULL, reason TEXT NOT NULL DEFAULT '', data BYTEA NOT NULL)");
-    // integridade: SHA-256 do conteúdo, se está criptografado e se passou na conferência
-    await pg.query("ALTER TABLE nexora_backups ADD COLUMN IF NOT EXISTS sha TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS enc BOOLEAN NOT NULL DEFAULT FALSE, ADD COLUMN IF NOT EXISTS ok BOOLEAN NOT NULL DEFAULT FALSE");
+    // sha, enc e ok: SHA-256 do conteúdo, se está criptografado e se passou na conferência
+    await pg.query(`CREATE TABLE IF NOT EXISTS nexora_backups (id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), size INT NOT NULL, reason TEXT NOT NULL DEFAULT '', data BYTEA NOT NULL);
+      ALTER TABLE nexora_backups ADD COLUMN IF NOT EXISTS sha TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS enc BOOLEAN NOT NULL DEFAULT FALSE, ADD COLUMN IF NOT EXISTS ok BOOLEAN NOT NULL DEFAULT FALSE;`);
   } else fs.mkdirSync(BACKUP_DIR, { recursive: true });
   const list = await backupList();
   backupState.last = list.length ? list[0].at : 0;
@@ -1202,7 +1329,7 @@ async function backupList() {
 }
 async function backupGet(id) {
   if (typeof id !== "string" || !/^nexora-\d+-\w+$/.test(id)) return null;
-  if (pg) { const r = await pg.query("SELECT data FROM nexora_backups WHERE id = $1", [id]); return r.rows[0] ? r.rows[0].data : null; }
+  if (pg) { const r = await pgBig("SELECT data FROM nexora_backups WHERE id = $1", [id]); return r.rows[0] ? r.rows[0].data : null; }
   for (const ext of [".axb", ".json.gz"]) { try { return fs.readFileSync(path.join(BACKUP_DIR, id + ext)); } catch {} }
   return null;
 }
@@ -1251,7 +1378,7 @@ async function backupNow(reason) {
     const id = `nexora-${at}-${tag}`, enc = !!backupKey;
     const { gz, sha, msgs } = await backupPayload(at);
     const blob = enc ? BK.encrypt(gz, backupKey) : gz;
-    if (pg) await pg.query("INSERT INTO nexora_backups (id, size, reason, data, sha, enc) VALUES ($1, $2, $3, $4, $5, $6)", [id, blob.length, reason, blob, sha, enc]);
+    if (pg) await pgBig("INSERT INTO nexora_backups (id, size, reason, data, sha, enc) VALUES ($1, $2, $3, $4, $5, $6)", [id, blob.length, reason, blob, sha, enc]);
     else { fs.mkdirSync(BACKUP_DIR, { recursive: true }); fs.writeFileSync(path.join(BACKUP_DIR, id + (enc ? ".axb" : ".json.gz")), blob); }
     // conferência: lê de volta do banco, abre, descompacta e compara com o que foi gerado
     const back = await backupGet(id);
@@ -1628,8 +1755,12 @@ const io = new Server(server, {
   pingTimeout: 20000
 });
 
-io.use((socket, next) => {
+io.use(async (socket, next) => {
   const t = socket.handshake.auth && socket.handshake.auth.token;
+  // Troca de versão: quem estava no servidor antigo chega aqui depois que ele grava e desliga. Antes de abrir o app para a
+  // pessoa, pega o que ela fez lá (no máximo 3 s: com o banco fora do ar, entra com o que já está na memória).
+  const up = Date.now() - bootAt;
+  if (pg && up < OVERLAP && (!sessionOf(t) || (up > OVERLAP / 9 && Date.now() - syncAt > OVERLAP / 36))) await Promise.race([syncNow(), new Promise(r => setTimeout(r, 3000))]);
   const a = sessionOf(t);
   const sess = a && a.sess, user = a && a.user;
   if (!user) return next(new Error("auth"));
@@ -1729,10 +1860,11 @@ function sampleMetrics() {
   const now = Date.now();
   db.metrics.push({ at: now, on: online.size, vc: voice.size, m: msgClock.filter(t => t > now - 300e3).length });
   if (db.metrics.length > 288) db.metrics.splice(0, db.metrics.length - 288);
-  save();
+  // sem save(): o retrato vai junto com a próxima gravação (ou ao desligar). Gravar a cada 5 min não deixava o banco dormir.
 }
 function mentionedIn(text, memberIds) {
   const t = String(text || "").toLowerCase();
+  if (!t.includes("@")) return [];          // quase toda mensagem: não precisa testar pessoa por pessoa
   const all = /(^|\s)@(everyone|todos|here)\b/.test(t);
   return memberIds.filter(id => { const u = db.users[id]; return u && (all || new RegExp(`(^|[^\\p{L}\\p{N}_.-])@${u.username.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}_])`, "u").test(t)); });
 }
@@ -2340,7 +2472,7 @@ io.on("connection", socket => {
     msgPut(c.id, m);
     countMsg();
     if (list.length > HISTORY_KEEP) list.splice(0, list.length - HISTORY_KEEP);
-    save();
+    if (att.length) save(); else saveMsgs();      // anexo também muda o registro do arquivo
     io.to(rooms).emit("msg", { channelId: c.id, serverId: s ? s.id : null, m, nonce });
     // push para quem está com o app fechado: privado, grupo, atendimento e menções
     const author = me().username, preview = (text || "📎 Anexo").slice(0, 140), url = "/?c=" + encodeURIComponent(c.id);
@@ -2368,7 +2500,7 @@ io.on("connection", socket => {
     if (text === m.t) return { ok: true };
     m.t = text; m.e = Date.now();
     msgPut(c.id, m);
-    save();
+    saveMsgs();
     io.to(rooms).emit("msg:update", { channelId: c.id, m });
   });
 
@@ -2379,7 +2511,7 @@ io.on("connection", socket => {
     const i = list.indexOf(m);
     if (i >= 0) list.splice(i, 1);           // antes: indexOf -1 apagava a ÚLTIMA mensagem do canal
     msgDel(c.id, m.id);
-    save();
+    saveMsgs();
     io.to(rooms).emit("msg:delete", { channelId: c.id, id: m.id });
   });
 
@@ -2398,7 +2530,7 @@ io.on("connection", socket => {
     }
     if (!Object.keys(m.r).length) delete m.r;
     msgPut(c.id, m);
-    save();
+    saveMsgs();
     io.to(rooms).emit("msg:update", { channelId: c.id, m });
   });
 
@@ -3250,6 +3382,7 @@ io.on("connection", socket => {
     for (const list of Object.values(db.messages)) { msgs += list.length; for (let i = list.length - 1; i >= 0 && list[i].ts > now - day; i--) msgsDay++; }
     const bl = await backupList().catch(() => []);
     const storage = await storageInfo();
+    if (pg && Date.now() - health.dbAt > HEALTH_EVERY) await dbPing();      // painel aberto: mede na hora
     if (typeof storage.msgs === "number") { msgs = storage.msgs; msgsDay = storage.msgsDay; }   // histórico completo da tabela
     return {
       storage,
@@ -3817,10 +3950,12 @@ io.on("connection", socket => {
   on("push:key", () => ({ key: db.vapid ? db.vapid.publicKey : "" }));
   on("push:sub", ({ sub }) => {
     if (!webpush) fail("Notificações push não estão disponíveis no servidor.");
-    if (!sub || typeof sub.endpoint !== "string" || !/^https:\/\//.test(sub.endpoint) || sub.endpoint.length > 1000 || !sub.keys || typeof sub.keys.p256dh !== "string" || typeof sub.keys.auth !== "string") fail("Inscrição inválida.");
+    if (!sub || typeof sub.endpoint !== "string" || sub.endpoint.length > 1000 || !pushUrlOk(sub.endpoint) || !sub.keys || typeof sub.keys.p256dh !== "string" || typeof sub.keys.auth !== "string") fail("Inscrição inválida.");
     const u = me();
-    u.push = (u.push || []).filter(x => x.endpoint !== sub.endpoint);
-    u.push.push({ endpoint: sub.endpoint, keys: { p256dh: str(sub.keys.p256dh, 200), auth: str(sub.keys.auth, 100) } });
+    // o endereço é do navegador, não da conta: se outra conta usou este navegador antes, os avisos dela param de chegar aqui
+    for (const x of Object.values(db.users)) if (Array.isArray(x.push) && x.push.some(y => y.endpoint === sub.endpoint)) x.push = x.push.filter(y => y.endpoint !== sub.endpoint);
+    u.push = u.push || [];
+    u.push.push({ endpoint: sub.endpoint, keys: { p256dh: str(sub.keys.p256dh, 200), auth: str(sub.keys.auth, 100) }, s: sessId(socket.data.tk) });
     if (u.push.length > 6) u.push.splice(0, u.push.length - 6);
     save();
   });
@@ -3922,10 +4057,11 @@ function runUpdate() {
 loadDb().then(async () => {
   try { await backupInit(); backupSchedule(); } catch (e) { console.error("Backup indisponível:", e.message); }
   // mensagens em tabela própria (migração única, com backup antes e conferência depois)
-  try { await msgInit(); } catch (e) { console.error("Mensagens: tabela indisponível, seguindo no formato antigo:", e.message); }
+  // (com a tabela já em uso, falhar aqui é fatal: ligar no formato antigo perderia as mensagens desta sessão; o Render liga de novo)
+  try { await msgInit(); } catch (e) { if (db.migrations.includes(MSG_MIG)) throw e; console.error("Mensagens: tabela indisponível, seguindo no formato antigo:", e.message); }
   setInterval(purgeSessions, 3600e3).unref();
   setTimeout(() => healthTick().catch(() => {}), Number(process.env.HEALTH_FIRST_MS) || 15e3).unref();
-  setInterval(() => healthTick().catch(() => {}), Number(process.env.HEALTH_EVERY_MS) || 60e3).unref();
+  setInterval(() => healthTick().catch(() => {}), HEALTH_EVERY).unref();
   // cópia de segurança antes de mexer em tudo (só na primeira vez)
   if (!db.migrations.includes(NEXOS_MIGRATION)) { try { await backupNow("antes da atualização Nexos"); } catch (e) { console.error("Backup antes da migração:", e.message); } }
   try { runMigrations(); } catch (e) { console.error("Migração falhou:", e); }
@@ -3957,6 +4093,8 @@ loadDb().then(async () => {
   setTimeout(() => cleanOrphanFiles().catch(e => console.error("Limpeza:", e.message)), Number(process.env.GC_FIRST_MS) || 120e3);
   setInterval(() => cleanOrphanFiles().catch(e => console.error("Limpeza:", e.message)), 86400e3).unref();
   setInterval(sampleMetrics, 300e3).unref();
+  if (pg) for (let i = 1; i <= 6; i++) setTimeout(syncNow, i * OVERLAP / 9).unref();      // a cada 20 s, por 2 min: o servidor antigo pode gravar até desligar
+  setTimeout(() => inTable.clear(), OVERLAP + 10e3).unref();
   server.listen(PORT, HOST, () => {
     console.log(`\n  ${APP_NAME} rodando em http://localhost:${PORT}`);
     const admins = [...ADMIN_SET].map(n => (byName.has(n) ? n : n + " (essa conta não existe ainda)"));
