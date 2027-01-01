@@ -1071,9 +1071,9 @@ setInterval(() => { for (const l of Object.values(LIM)) l.sweep(); }, 10 * 60e3)
 async function checkOwnPassword(u, password, msg) {
   const who = "dentro:" + u.id, wait = loginGuard.wait("*", who);
   if (wait) fail(`Muitas senhas erradas. Tente de novo em ${waitText(wait)}.`);
+  const ms = loginGuard.fail("*", who);       // conta antes de conferir: 40 pedidos ao mesmo tempo passavam todos antes do 1º erro
   const hash = await scrypt(typeof password === "string" ? password : "", u.salt);
   if (crypto.timingSafeEqual(hash, Buffer.from(u.hash, "hex"))) { loginGuard.ok("*", who); return; }
-  const ms = loginGuard.fail("*", who);
   fail(ms ? `Muitas senhas erradas. Tente de novo em ${waitText(ms)}.` : msg);
 }
 setInterval(() => loginGuard.sweep(), 10 * 60e3).unref();
@@ -1166,9 +1166,9 @@ async function handleAuth(req, res, kind) {
     const tooMany = ms => new HttpError(429, `Muitas senhas erradas neste aparelho ou rede. Tente de novo em ${waitText(ms)} ou recupere a senha.`);
     const wait = loginGuard.wait(ip, who);
     if (wait) throw tooMany(wait);
+    const ms = loginGuard.fail(ip, who);       // conta antes de conferir (senhas mandadas ao mesmo tempo); acertou, zera
     const hash = await scrypt(password, user ? user.salt : "auryx-sal-falso");
     if (!user || !crypto.timingSafeEqual(hash, Buffer.from(user.hash, "hex"))) {
-      const ms = loginGuard.fail(ip, who);
       if (ms) throw tooMany(ms);
       throw new HttpError(401, "Usuário ou senha incorretos.");
     }
@@ -1607,6 +1607,7 @@ async function handleExport(req, res) {
     sobre: `Dados da sua conta na ${APP_NAME}, gerados em ${new Date(now).toLocaleString("pt-BR")}. Inclui só as mensagens que você escreveu.`,
     conta: { id: uid, usuario: u.username, email: u.email || "", emailConfirmado: !!u.emailVerified, criadaEm: iso(u.created), sobreMim: u.about || "", pronomes: u.pron || "",
       status: u.status || "online", cor: u.color, steam: u.steam || "", plano: planOf(u) ? { plano: PLANS[u.plan.tier].name, ate: iso(u.plan.until) } : null,
+      vipPorAnuncio: (u.adLog || []).map(x => ({ em: iso(x.at), anuncios: x.n, horas: x.h })),
       historicoDePlanos: (u.planLog || []).map(x => ({ em: iso(x.at), plano: (PLANS[x.tier] || {}).name || x.tier, dias: x.days })), nomesAnteriores: (u.nameLog || []).map(x => ({ ate: iso(x.at), nome: x.from })) },
     aparelhosConectados: Object.values(db.sessions).filter(s => s.userId === uid).map(s => ({ aparelho: s.dev || "Aparelho", entrou: iso(s.created), ultimoUso: iso(s.last || s.created) })),
     amigos: Object.entries(friendsOf(u)).map(([id, st]) => ({ usuario: name(id), situacao: { friend: "amigos", in: "pedido recebido", out: "pedido enviado" }[st] || st })),
@@ -1625,6 +1626,7 @@ async function handleExport(req, res) {
 /* ---------- envio e download de arquivos ---------- */
 const uploadQuota = new Map(); // userId -> { bytes, n, reset }
 setInterval(() => { const now = Date.now(); for (const [k, q] of uploadQuota) if (q.reset < now) uploadQuota.delete(k); }, 30 * 60e3).unref();
+const UPLOAD_IDLE = 20e3;
 const uploads = require("./lib/envios").createQueue({ total: Math.max(50, Number(process.env.UPLOAD_MEM_MB) || 96) * 1024 * 1024 });
 const INLINE_TYPES = /^(image\/(png|jpeg|gif|webp|avif)|video\/(mp4|webm|ogg)|audio\/(mpeg|ogg|wav|webm|mp4|aac|x-m4a))$/;
 async function handleUpload(req, res) {
@@ -1660,6 +1662,10 @@ async function handleUpload(req, res) {
 }
 async function receiveUpload(req, res, { user, priv, size, name, type, now, giveBack }) {
   const buf = Buffer.allocUnsafe(size);      // tamanho já conhecido e conferido: uma cópia só na memória
+  // Quem para de mandar (internet caiu, ou de propósito) não pode segurar a vez dos outros: 20 s sem nada, ou ritmo abaixo
+  // de 20 KB/s no total, encerra o envio.
+  const late = setTimeout(() => req.destroy(), 60e3 + size / 20);
+  req.setTimeout(UPLOAD_IDLE, () => req.destroy());
   try {
     await new Promise((resolve, reject) => {
       if (req.destroyed) return reject(new Error("interrompido"));
@@ -1670,6 +1676,7 @@ async function receiveUpload(req, res, { user, priv, size, name, type, now, give
       req.on("close", () => reject(new Error("interrompido")));
     });
   } catch { giveBack(); if (!res.destroyed) sendJson(res, 400, { error: "O envio foi interrompido. Tente de novo." }); return; }
+  finally { clearTimeout(late); req.setTimeout(0); }
   if (priv) {
     // comprovante: confere o tipo pelo conteúdo real do arquivo, não só pelo nome
     const sig = buf.subarray(0, 12);
@@ -1775,12 +1782,15 @@ const io = new Server(server, {
   pingTimeout: 20000
 });
 
-io.use(async (socket, next) => {
+// Troca de versão: quem estava no servidor antigo chega aqui depois que ele grava e desliga. Antes de abrir o app para a
+// pessoa, pega o que ela fez lá (no máximo 3 s: com o banco fora do ar, entra com o que já está na memória).
+io.use((socket, next) => {
+  const up = Date.now() - bootAt, known = sessionOf(socket.handshake.auth && socket.handshake.auth.token);
+  if (!pg || up > OVERLAP || (known && (up < OVERLAP / 9 || Date.now() - syncAt < OVERLAP / 36))) return next();
+  Promise.race([syncNow(), new Promise(r => setTimeout(r, 3000))]).then(() => next());
+});
+io.use((socket, next) => {
   const t = socket.handshake.auth && socket.handshake.auth.token;
-  // Troca de versão: quem estava no servidor antigo chega aqui depois que ele grava e desliga. Antes de abrir o app para a
-  // pessoa, pega o que ela fez lá (no máximo 3 s: com o banco fora do ar, entra com o que já está na memória).
-  const up = Date.now() - bootAt;
-  if (pg && up < OVERLAP && (!sessionOf(t) || (up > OVERLAP / 9 && Date.now() - syncAt > OVERLAP / 36))) await Promise.race([syncNow(), new Promise(r => setTimeout(r, 3000))]);
   const a = sessionOf(t);
   const sess = a && a.sess, user = a && a.user;
   if (!user) return next(new Error("auth"));
@@ -2041,7 +2051,7 @@ function leaveVoice(sock) {
   if (!v) return;
   clearTimeout(v.awayTimer);
   voice.delete(sock);
-  for (const k of [...sockAlias.keys()]) if (sockNow(k) === sock) sockAlias.delete(k);
+  for (const k of [...sockAlias.keys()].filter(k => sockNow(k) === sock)) sockAlias.delete(k);
   io.in(sock).socketsLeave("v:" + v.cid);
   vTo(v.sid).emit("voice:leave", { sock, userId: v.uid, channelId: v.cid, serverId: v.sid });
   if (db.dms && db.dms[v.sid] && ![...voice.values()].some(x => x.cid === v.cid)) vTo(v.sid).emit("call:end", { channelId: v.cid });
@@ -3954,7 +3964,9 @@ io.on("connection", socket => {
   });
 
   socket.on("voice:signal", msg => {
-    if (!msg || typeof msg.to !== "string" || !msg.data || typeof msg.data !== "object" || !signals()) return;
+    if (!msg || typeof msg.to !== "string" || !msg.data || typeof msg.data !== "object") return;
+    const size = JSON.stringify(msg.data).length;        // uma oferta com tela e câmera tem uns 20 KB; o resto, menos de 1 KB
+    if (size > 128 * 1024 || !signals(1 + (size >> 13))) return;
     const to = sockNow(msg.to);
     const a = voice.get(socket.id), b = voice.get(to);
     if (!a || !b || a.cid !== b.cid) return;
@@ -4001,6 +4013,7 @@ io.on("connection", socket => {
 
 server.keepAliveTimeout = 65000;   // maior que o do balanceador do Render, evita erros 502
 server.headersTimeout = 66000;
+server.requestTimeout = 30 * 60e3;   // o padrão (5 min) cortava arquivo grande em internet lenta; envio parado tem prazo próprio
 /* ------------------------------------------------------------------ */
 /* Migração da atualização "Auryx Nexos" — roda UMA vez no primeiro boot */
 /* depois do deploy: desconecta todo mundo, exige o app novo (Android/PC) */

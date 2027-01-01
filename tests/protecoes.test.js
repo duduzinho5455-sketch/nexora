@@ -58,6 +58,13 @@ const mail = http.createServer((q, r) => { let d = ""; q.on("data", c => (d += c
     }
     ok(aceitos <= 5, "trocar senha: reconectar não libera mais tentativas", `${aceitos} de 15`);
 
+    // todas ao mesmo tempo, com a certa por último: se ela passar, as 39 anteriores foram testadas sem bloqueio nenhum
+    const C = await conectar(s, "caio"), juntos = await Promise.all(Array.from({ length: 40 }, (_, i) => pedir(C, "account:email", { email: "x@t.local", password: i < 39 ? "junto" + i : S.SENHA })));
+    ok(/Muitas senhas/.test(juntos[39].error || ""), "40 senhas de uma vez, dentro da conta: a 40ª nem é testada", juntos[39].error || "senha certa aceita");
+    C.close();
+    const login = await Promise.all(Array.from({ length: 40 }, (_, i) => post("/api/login", { username: "caio", password: i < 39 ? "junto" + i : S.SENHA }, "7.7.7.7")));
+    ok(login[39].status === 429, "40 senhas de uma vez, na tela de entrar: a 40ª nem é testada", "resposta " + login[39].status);
+
     console.log("3) Endereço IPv6");
     const v6 = [];
     for (let i = 0; i < 12; i++) v6.push((await post("/api/login", { username: "fabi", password: "errada" + i }, `2804:14c:65a1:4e5f::${(i + 1).toString(16)}`)).status);
@@ -76,6 +83,14 @@ const mail = http.createServer((q, r) => { let d = ""; q.on("data", c => (d += c
     ok(dez.every(x => x.status === 200 && x.json.size === 300000), "10 arquivos numa mensagem (o máximo do app) sobem todos");
     const volta = await S.http(s, "GET", dez[3].json.url);
     ok(volta.status === 200 && volta.corpo.length === 300000 && volta.corpo.every(b => b === 3), "e o conteúdo guardado é o que foi enviado");
+
+    // envio que para no meio (internet caiu, ou alguém segurando a fila de propósito): não pode ocupar a vez para sempre
+    const net = require("node:net"), presos = Array.from({ length: 3 }, () => { const k = net.connect(PORTA, "127.0.0.1"); k.on("error", () => {}); k.write(`POST /api/upload HTTP/1.1\r\nhost: x\r\nauthorization: Bearer ${tok("duda")}\r\ncontent-type: text/plain\r\nx-file-name: a.txt\r\ncontent-length: 5000000\r\n\r\ncomeço`); return k; });
+    await sleep(400);
+    const t1 = Date.now(), depois = await Promise.race([S.http(s, "POST", "/api/upload", { corpo: Buffer.from("oi"), cab: cab("duda") }), sleep(45000).then(() => ({ status: 0 }))]);
+    ok(depois.status === 200, "envio parado no meio é encerrado e libera a vez", depois.status ? "" : "45 s esperando");
+    console.log(`        o envio seguinte saiu em ${((Date.now() - t1) / 1000).toFixed(0)} s`);
+    for (const k of presos) k.destroy();
 
     console.log("5) Avisos no aparelho (push)");
     const sub = h => ({ endpoint: `https://${h}/envio/abc`, keys: { p256dh: "B".repeat(87), auth: "A".repeat(22) } });
