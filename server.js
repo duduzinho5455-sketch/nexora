@@ -168,7 +168,7 @@ async function loadDb() {
   db.mods = Array.isArray(db.mods) ? db.mods : [];   // Moderadores: cargo básico (backups), nomeado pelo ADM Supremo
   db.migrations = Array.isArray(db.migrations) ? db.migrations : [];
   db.settings = Object.assign({ regOpen: true, maintenance: "", pixKey: "", links: {}, minApp: null, announce: null }, db.settings || {});
-  db.settings.ads = { ...ADS.DEFAULTS, ...db.settings.ads };
+  db.settings.ads = ADS.upgrade(db.settings.ads);
   db.metrics = Array.isArray(db.metrics) ? db.metrics : [];
   // conversas antigas com a Aury guardavam até 200 mensagens por pessoa; agora ficam as últimas 80
   for (const st of Object.values(db.ai || {})) if (st && Array.isArray(st.msgs) && st.msgs.length > 80) st.msgs.splice(0, st.msgs.length - 80);
@@ -702,7 +702,7 @@ function gameOf(u) {
 /* ------------------------------------------------------------------ */
 // price = mensal (30 dias) · price3 = trimestral (90 dias, com desconto)
 const ADS = require("./lib/anuncios");        // VIP por anúncio (desligado até o ADM Supremo configurar)
-const adTokens = ADS.createTokens();
+const adTokens = ADS.createTokens(() => db.adTokens || (db.adTokens = {}));
 const PLANS = {
   plus: { tier: "plus", name: "VIP", price: 599, price3: 1499, rank: 1, link: "https://nubank.com.br/cobrar/577jqn/6af86b8d-a317-400e-85ce-bfb41001dfa5",
     benefits: ["Insígnia VIP 💠 e nome colorido nos chats", "Destaque na lista de membros", "Cores do perfil em degradê", "Status personalizado com emoji", "Mensagens de até 5.000 caracteres", "Aury, a IA: 60 mensagens por dia", "Arquivos de até 15 MB"] },
@@ -1080,38 +1080,42 @@ setInterval(() => loginGuard.sweep(), 10 * 60e3).unref();
 
 /* ---------- VIP por anúncio: a página /vip-gratis fala com estas rotas usando só o código de uso único ---------- */
 const SITE_URL = process.env.SITE_URL || (process.env.RENDER ? "https://auryxnexos.com.br" : "");
-const adLink = uid => `${SITE_URL}/vip-gratis#${adTokens.create(uid, Date.now())}`;
+const adLink = uid => { const c = adTokens.create(uid, Date.now()); save(); return `${SITE_URL}/vip-gratis#${c}`; };
+const AD_RULE = ["pack", "hours", "daily", "max"], adRule = st => Object.fromEntries(AD_RULE.map(k => [k, st[k]]));
 async function handleAds(req, res, step) {
   const cfg = db.settings.ads, now = Date.now();
-  if (step === "info") return sendJson(res, 200, { on: cfg.on, hours: cfg.hours, daily: cfg.daily, contact: cfg.contact });
+  if (step === "info") return sendJson(res, 200, { on: cfg.on, contact: cfg.contact, ...adRule(ADS.status({}, cfg, now)) });
   if (limited("ad:" + clientIp(req))) return sendJson(res, 429, { error: "Muitos pedidos seguidos. Aguarde um minuto." });
   let body;
   try { body = await readJson(req); } catch { return sendJson(res, 400, { error: "Requisição inválida." }); }
   const tk = adTokens.get(body.c, now), u = tk && db.users[tk.uid];
   if (!u || u.banned) return sendJson(res, 410, { error: "Este link venceu ou já foi usado. Abra a Auryx, entre em VIP e peça outro.", code: "link" });
   const st = ADS.status(u, cfg, now);
-  if (st.why) return sendJson(res, 409, { error: AD_WHY[st.why], code: st.why });
-  if (step === "abrir") return sendJson(res, 200, { name: u.username, hours: st.hours, left: st.left, client: cfg.client, slot: cfg.slot, test: cfg.test });
-  if (step === "comecar") { adTokens.begin(body.c, now); return sendJson(res, 200, { ok: true }); }
+  if (st.why) return sendJson(res, 409, { error: adWhy(st), code: st.why });
+  if (step === "abrir") return sendJson(res, 200, { name: u.username, ...adRule(st), seen: st.seen, left: st.left, client: cfg.client, slot: cfg.slot, test: cfg.test });
+  if (step === "comecar") { adTokens.begin(body.c, now); save(); return sendJson(res, 200, { ok: true }); }
   const done = adTokens.finish(body.c, now);
   if (done.error) return sendJson(res, 409, { error: "O anúncio terminou rápido demais para contar. Tente de novo.", code: "cedo" });
   const plan = ADS.reward(u, cfg, now);
   cfg.days = ADS.count(cfg.days, now);
+  if (plan) {
+    emitToPeers(u.id, "user:update", { user: pubUser(u) });
+    io.to("u:" + u.id).emit("me:update", { me: meView(u) });
+    io.to("u:" + u.id).emit("plan:notice", { kind: "ad", tier: plan.tier, until: plan.until });
+  }
+  const st2 = ADS.status(u, cfg, now), next = st2.why ? "" : adTokens.create(u.id, now);
   save();
-  emitToPeers(u.id, "user:update", { user: pubUser(u) });
-  io.to("u:" + u.id).emit("me:update", { me: meView(u) });
-  io.to("u:" + u.id).emit("plan:notice", { kind: "ad", tier: plan.tier, until: plan.until });
-  const next = ADS.status(u, cfg, now);
-  sendJson(res, 200, { until: plan.until, left: next.left, next: next.why ? "" : adTokens.create(u.id, now) });
+  sendJson(res, 200, { until: plan ? plan.until : 0, seen: st2.seen, left: st2.left, next });
 }
 const AD_WHY = {
   off: "O VIP por anúncio está desligado no momento.", paid: "Você já tem um plano ativo, então não precisa assistir a anúncios.", email: "Confirme o seu e-mail na Auryx antes de ganhar VIP por anúncio.",
-  day: "Você já viu todos os anúncios de hoje. O limite volta à meia-noite.", full: "Você já juntou 24 horas de VIP, que é o máximo. Use um pouco e volte."
+  day: "Você já viu todos os anúncios de hoje. O limite volta à meia-noite.", full: "Você já juntou o máximo de horas de VIP grátis. Use um pouco e volte."
 };
+const adWhy = st => AD_WHY[st.why] + (st.why === "day" && st.seen ? ` O que você já viu continua contando: ${st.seen} de ${st.pack}.` : "");
 // o VIP por anúncio dura horas: confere a cada minuto quem acabou (a rotina vipSweep é de hora em hora)
 function adSweep() {
   const now = Date.now();
-  adTokens.sweep(now);
+  if (adTokens.sweep(now)) save();
   for (const u of Object.values(db.users)) {
     const p = u.plan;
     if (!p || !p.ad || p.until > now || p.ended === p.until) continue;
@@ -3142,9 +3146,9 @@ io.on("connection", socket => {
   const adLimit = mk(10, 60000);
   on("ads:link", () => {
     const st = ADS.status(me(), db.settings.ads, Date.now());
-    if (st.why) fail(AD_WHY[st.why]);
+    if (st.why) fail(adWhy(st));
     if (!adLimit()) fail("Calma! Espere um minuto para pedir outro link.");
-    return { url: adLink(uid), hours: st.hours, left: st.left };
+    return { url: adLink(uid), ...adRule(st), seen: st.seen, left: st.left };
   });
   on("order:create", ({ tier, receipt, note, cycle }) => {
     const p = PLANS[tier];
@@ -3434,7 +3438,8 @@ io.on("connection", socket => {
       orders: Object.values(db.orders).filter(o => o.uid === u.id).sort((a, b) => b.created - a.created).slice(0, 20).map(o => ({ id: o.id, plan: PLANS[o.tier].name, amount: o.amount, status: o.status, created: o.created })),
       planLog: (u.planLog || []).slice(-20).reverse().map(x => ({ ...x, name: (PLANS[x.tier] || {}).name || x.tier })),
       friends: Object.values(friendsOf(u)).filter(x => x === "friend").length,
-      ai: db.ai && db.ai[u.id] ? db.ai[u.id].msgs.length : 0
+      ai: db.ai && db.ai[u.id] ? db.ai[u.id].msgs.length : 0,
+      ads: { total: (u.ad && u.ad.total) || 0, log: (u.adLog || []).slice(-5).reverse() }
     };
   });
   on("admin:user:logout", ({ userId }) => {
