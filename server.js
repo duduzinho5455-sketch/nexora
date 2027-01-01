@@ -4066,6 +4066,8 @@ const UPDATE_ANNOUNCE = {
 
 📷 A câmera não fica mais acesa se você sair da call enquanto ela abre.
 
+⚡ O app usa menos processador nas calls e nas conversas. No celular, isso poupa bateria.
+
 💬 Dá para mandar mensagens de até 3.000 letras, e mais nos planos.
 
 🎮 "Ativar controles" voltou a funcionar no app de PC.
