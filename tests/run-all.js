@@ -9,7 +9,8 @@
  * Os testes sobem o servidor de verdade (server.js) contra um PostgreSQL local em memória (PGlite),
  * com Google Drive, Gemini e Groq falsos — não usam nenhuma chave real nem o banco de produção.
  * No Windows também testam o Agente Auryx (PowerShell); o teste dos controles virtuais só roda
- * se o driver ViGEmBus estiver instalado.
+ * se o driver ViGEmBus estiver instalado. O teste de navegador usa o Chrome ou o Edge instalado (CHROME_PATH para outro)
+ * e é pulado se não houver nenhum.
  */
 "use strict";
 const { spawnSync } = require("node:child_process");
@@ -32,6 +33,10 @@ const suites = [
   ["midia.test.js", "Mídia: codecs, buffer, tela parada e servidores ICE"],
   ["jogos.test.js", "Jogos próprios: arquivos, capas e catálogo"],
   ["email.test.js", "E-mail: Esqueci a senha, diagnóstico do Resend e e-mail de teste"],
+  ["protecoes.test.js", "Proteções: códigos, senhas, envios em paralelo, avisos, conexões e lousa"],
+  ["banco-rede.test.js", "Banco: dois servidores no ar (deploy), rede ruim, economia e troca de banco"],
+  ["aviso.test.js", "Aviso da atualização: uma vez por pessoa"],
+  ["navegador.test.js", "Chrome de verdade: calls com a rede cortada, câmera, tela, música e botões"],
   win && ["agente-seguranca.test.js", "Agente Auryx: segurança"],
   vigem && ["agente-controles.test.js", "Agente Auryx: controles virtuais (ViGEmBus)"]
 ].filter(Boolean);

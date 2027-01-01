@@ -1,7 +1,7 @@
 # Auryx Nexos — Guia de operação
 
 Como o Auryx Nexos funciona por dentro, como publicar, como configurar, como fazer e restaurar backup,
-como acompanhar a saúde do servidor e como rodar os testes. Atualizado em 25/11/2026.
+como acompanhar a saúde do servidor e como rodar os testes. Atualizado em 01/01/2027.
 
 ---
 
@@ -33,6 +33,8 @@ Sem `DATABASE_URL`, tudo fica em `data/nexora.json` (só para testes locais).
 ## 2. Publicar (deploy)
 
 1. `git push` na `main`. O Render publica sozinho em 1 a 2 minutos.
+   - Por cerca de 1 minuto o servidor antigo e o novo ficam no ar juntos. O que as pessoas fazem nos dois é juntado no banco (`lib/estado.js`): conta nova, amizade, plano, mensagem e saída da conta não se perdem.
+   - O servidor novo só grava se ninguém gravou depois dele. Se outro gravou, ele lê, junta e tenta de novo.
 2. Se `public/agente/**` mudou, o GitHub Actions gera um app de PC novo (`app-v3.0.N`).
    - Refaça o `Auryx-Agente.zip` sempre que mudar o `.ps1`.
 3. Para quem está com o app aberto, a atualização é automática: o `app.js` leva a própria versão e o app se recarrega sozinho.
@@ -62,7 +64,10 @@ Sem `DATABASE_URL`, tudo fica em `data/nexora.json` (só para testes locais).
 | `CALL_MODE` | Tipo de ligação das calls. Hoje só existe `malha` (direto entre as pessoas); `sfu` fica reservado | Opcional |
 | `ADMIN_USERS` | ADMs fixos por nome | Opcional |
 | `MEM_LIMIT_MB` | Memória do plano do Render, para o alerta de memória (padrão 512) | Opcional |
-| `DB_LIMIT_GB` | Tamanho do banco, para o alerta de espaço (Neon grátis = 0,5) | Opcional |
+| `DB_LIMIT_GB` | Tamanho do banco, para o alerta de espaço (Neon grátis = 0,5). Com 95% ocupado, novos arquivos são recusados e as mensagens continuam | Opcional |
+| `DB_TIMEOUT_MS` | Prazo de cada consulta ao banco (padrão 60000). Evita que uma conexão travada segure as gravações | Opcional |
+| `UPLOAD_MEM_MB` | Memória para arquivos sendo enviados ao mesmo tempo (padrão 96). O resto espera na fila | Opcional |
+| `OLD_DATABASE_URL` | Só na troca de banco: com o banco novo vazio, copia contas, mensagens, arquivos e backups do antigo. Depois de conferir, apague a variável | Na troca |
 | `YOUTUBE_API_KEY` | Buscar música pelo nome. Sem ela, o player avisa e aceita só links | Opcional |
 | `DISCORD_CLIENT_ID` | ID do app no Discord Developer Portal. Liga o botão "Entrar com Discord" | Opcional |
 | `DISCORD_CLIENT_SECRET` | Segredo do app no Discord (só no Render, nunca no código) | Opcional |
@@ -109,7 +114,7 @@ Depois, retome o serviço no Render.
 
 ## 5. Saúde do servidor e alertas
 
-**Painel ADM › Visão geral › "Saúde do servidor"** (medida a cada minuto):
+**Painel ADM › Visão geral › "Saúde do servidor"** (medida a cada minuto; o banco, só quando está em uso ou com o painel aberto):
 - banco respondendo (ms) e última gravação;
 - lentidão do servidor (atraso do processamento) e tempo de resposta das páginas;
 - memória usada;
@@ -132,6 +137,12 @@ Para receber, **deixe as notificações do Auryx ligadas no seu aparelho**. Os l
 
 **Proteção contra scripts (CSP):** está em *modo de observação*. Não bloqueia nada, só mostra no painel o que seria bloqueado.
 Se o painel ficar sem avisos estranhos por uma ou duas semanas, dá para trocar `content-security-policy-report-only` por `content-security-policy` em `server.js`.
+
+---
+
+**Cota do Neon (plano grátis):** são 100 horas de processamento por mês. Se acabarem, o banco para até virar o mês e o app sai do ar.
+O banco dorme depois de 5 minutos sem consulta, então o servidor não pergunta nada a ele quando ninguém está usando.
+Acompanhe em console.neon.tech › Usage. Uma mensagem grava só ela mesma; o estado inteiro vai no máximo uma vez por minuto enquanto só houver conversa.
 
 ---
 
@@ -163,13 +174,14 @@ Se o painel ficar sem avisos estranhos por uma ou duas semanas, dá para trocar 
 ```bash
 cd tests
 npm install --legacy-peer-deps   # uma vez
-npm test                          # todos (cerca de 2 min)
+npm test                          # todos (cerca de 10 min)
 npm test -- aury                  # só os que têm "aury" no nome
 ```
 
 - Os testes sobem o `server.js` de verdade contra um **PostgreSQL em memória (PGlite)**, com Google Drive, Gemini e Groq **falsos**. Não usam chave real nem o banco de produção.
 - No Windows também testam o Agente Auryx. O teste dos controles virtuais só roda com o ViGEmBus instalado.
-- Resultado em 25/11/2026: **155 de 155 aprovados**.
+- O teste de navegador abre o Chrome (ou Edge) instalado, sem janela. Ele corta e devolve a rede entre as pessoas da call, sem mexer na rede do computador.
+- Para comparar com outra versão do projeto: `APPDIR=/pasta/da/outra/versao node tests/protecoes.test.js`.
 
 | Arquivo | O que testa |
 |---|---|
@@ -178,6 +190,10 @@ npm test -- aury                  # só os que têm "aury" no nome
 | `aury-fixadas-pesquisa.test.js` | Troca de provedor travado, Parar, Tentar de novo, fixar com permissões, pesquisa |
 | `denuncias-dados-saude.test.js` | Denúncias, Baixar meus dados (LGPD), alertas com o banco fora, cache |
 | `controle-mapeamento.test.js` | Controle Xbox/PlayStation do navegador → controle de Xbox |
+| `protecoes.test.js` | Códigos e senhas chutados, IPv6, envios em paralelo, avisos depois de sair, toque repetido, conexões por conta, lousa |
+| `banco-rede.test.js` | Dois servidores no ar, gravação por cima, consumo do banco, banco dormindo, conexão travada, vídeo em pedaços, troca de banco |
+| `navegador.test.js` | Calls de verdade entre abas: queda, reconexão, câmera, tela, microfone pausado, servidor reiniciado, música junto |
+| `aviso.test.js` | Aviso da atualização: uma vez por pessoa, sem trocar o de um ADM |
 | `agente-seguranca.test.js` | Origem, código errado, fechar com o app |
 | `agente-controles.test.js` | Dois controles virtuais ao mesmo tempo, valores, remoção |
 
@@ -191,7 +207,59 @@ npm test -- aury                  # só os que têm "aury" no nome
 - Medir memória e processador do app de PC e do Android nos aparelhos reais.
 - Partida real de co-op entre dois PCs (os testes cobrem o agente e o driver, não uma partida inteira).
 - Cancelamento da Aury com o Claude de verdade (hoje sem créditos; testado com Gemini e Groq).
-- Atualizar `@anthropic-ai/sdk` (1.8 → 1.14) quando o Claude voltar a ser usado, para testar junto.
+- Testar com o YouTube e o Spotify de verdade em dois aparelhos (os testes usam um player simulado, com os atrasos medidos).
+- App de Android e de PC nos aparelhos reais depois desta atualização (o site dentro deles é o mesmo que foi testado no Chrome).
+
+---
+
+## 9. Levar o servidor para casa (Linux, 4 GB de memória)
+
+O servidor não depende de nada exclusivo do Render. Medido em 01/01/2027, só o processo do Node, com o banco à parte
+(num computador mais rápido que o IdeaPad: conte com 2 a 4 vezes mais processador nele):
+
+| Pessoas no mesmo canal | Memória (Node 20 / 24) | Processador por mensagem |
+|---|---|---|
+| 32 | 69 / 86 MB | 2 ms |
+| 100 | 97 / 92 MB | 2 ms |
+| 300 | 123 / 142 MB | 4 ms |
+
+Cabe com folga nos 4 GB, junto com o PostgreSQL. As calls não passam pelo servidor.
+
+1. **Sistema:** Linux de 64 bits sem ambiente gráfico (Debian ou Ubuntu Server), Node 24 e PostgreSQL 17 ou mais novo. Desligue a suspensão ao fechar a tampa (`HandleLidSwitch=ignore` em `/etc/systemd/logind.conf`).
+2. **Projeto:** numa pasta como `/opt/auryx`, rode `npm ci --omit=dev` (o `package-lock.json` garante as mesmas versões testadas).
+3. **Variáveis:** num arquivo só do dono (`chmod 600 /etc/auryx.env`): as mesmas do Render, mais `NODE_ENV=production`, `HOST=127.0.0.1`, `TRUST_PROXY=1`, `SITE_URL=https://auryxnexos.com.br` e `DB_LIMIT_GB` com o espaço que o banco pode usar.
+4. **Ligar sozinho:** `/etc/systemd/system/auryx.service`
+
+   ```ini
+   [Unit]
+   Description=Auryx Nexos
+   After=network-online.target postgresql.service
+   Wants=network-online.target
+
+   [Service]
+   WorkingDirectory=/opt/auryx
+   EnvironmentFile=/etc/auryx.env
+   ExecStart=/usr/bin/node server.js
+   User=auryx
+   Restart=always
+   RestartSec=3
+   TimeoutStopSec=15
+   MemoryMax=1G
+   NoNewPrivileges=true
+   ProtectSystem=strict
+   ProtectHome=true
+   PrivateTmp=true
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+
+5. **Endereço público:** um túnel (como o Cloudflare Tunnel) evita abrir portas no roteador e não mostra o IP da casa. Com `TRUST_PROXY=1`, nunca deixe a porta do Node aberta para a internet: qualquer um poderia fingir outro endereço e escapar do bloqueio de senha errada. Se usar Caddy ou Nginx no lugar do túnel, faça ele apagar o cabeçalho `cf-connecting-ip` que vier de fora.
+6. **Dados:** com o serviço do Render suspenso, ligue o servidor novo com `DATABASE_URL` do banco novo (vazio) e `OLD_DATABASE_URL` do Neon. Ele copia tudo e confere a quantidade de mensagens. Depois apague `OLD_DATABASE_URL`.
+7. **Backup fora de casa:** `BACKUP_KEY` e o Google Drive deixam de ser opcionais. Um notebook pode queimar.
+8. **TURN:** continua precisando de um endereço público. Use um serviço ou um servidor pequeno alugado em São Paulo.
+
+Antes de trocar o endereço do site, deixe o servidor de casa ligado uma semana com um banco de teste.
 
 ---
 
@@ -206,7 +274,9 @@ A pessoa assiste a um anúncio com recompensa do Google AdSense e ganha horas de
 5. Em Anúncios › Por bloco de anúncios › Anúncios com recompensa, crie o bloco. O número em `google_ad_slot` é o **ID do bloco**.
 6. No painel, preencha o ID do bloco, deixe o modo de teste ligado, ligue e veja um anúncio. Depois desligue o modo de teste.
 
-- Regras em `lib/anuncios.js`: 1 hora por anúncio, 5 por dia e 24 horas acumuladas no máximo (o painel muda os dois primeiros). A Aury responde até 15 mensagens por dia nesse VIP.
+- Regras em `lib/anuncios.js`: a cada 5 anúncios, 24 horas de VIP; até 5 anúncios por dia e 48 horas acumuladas (o painel muda os três primeiros números). O que já foi visto continua contando no dia seguinte. A Aury responde até 15 mensagens por dia nesse VIP.
+- O Google aceita prêmio por uma quantidade de anúncios, desde que ela apareça antes de a pessoa começar. A página já mostra. Não esconda esse número.
+- A contagem e os códigos ficam no banco: o servidor pode reiniciar no meio de um anúncio. O histórico de prêmios aparece na ficha da pessoa, no Painel ADM.
 - O anúncio abre em `/vip-gratis`, no navegador, também para quem usa os apps de Windows e Android.
 - O AdSense não avisa o servidor quando alguém assiste. O código de uso único, o tempo mínimo e o limite diário reduzem abuso, mas não provam a exibição.
 - Nunca clique nos próprios anúncios nem peça cliques: o Google suspende a conta. Regras de recompensa: https://support.google.com/adsense/answer/9121589
@@ -215,6 +285,7 @@ A pessoa assiste a um anúncio com recompensa do Google AdSense e ganha horas de
 ## Música da call
 
 - A fila mora no servidor (`lib/musica.js`). O app só envia pedidos (`music:add`, `music:op`) e recebe o estado pronto, com número de versão. Pedidos simultâneos são aplicados um a um, na ordem de chegada.
+- Para tocar no mesmo ponto, o app mede o relógio do servidor (evento `time`) e, no YouTube, faz até 4 ajustes finos por música. No Spotify o ajuste continua em 2,5 s, porque o player dele não permite mais do que isso.
 - Pedidos que dependem da faixa atual (pular, pausar, terminou) levam o id dela em `from`. Se a música já mudou, o pedido é ignorado: três pessoas tocando em "próxima" juntas pulam uma vez só.
 - YouTube e Spotify são dois motores com a mesma interface (`ytEngine`, `spEngine` no `app.js`). Para outra fonte, crie um motor e aceite a referência em `parse()`.
 - Playlists ficam em `server.playlists`: até 15 por servidor, com 60 músicas cada. Entram no backup.
