@@ -291,10 +291,11 @@ async function writeDb() {
 }
 
 /* Arquivos enviados: conteúdo no PostgreSQL (ou pasta data/files), dados em db.files */
-const MAX_FILE = 8 * 1024 * 1024;
 const FILES_DIR = path.join(DATA_DIR, "files");
-const fileCacheMem = new Map();   // cache pequeno dos arquivos mais vistos (economiza o banco)
+const CACHE_FILE = 2 * 1024 * 1024, CACHE_ALL = 40 * 1024 * 1024, SLICE = 1024 * 1024;
+const fileCacheMem = new Map();   // cache pequeno dos arquivos mais vistos (economiza o banco); o mais antigo sai primeiro
 let fileCacheBytes = 0;
+function uncache(id) { const b = fileCacheMem.get(id); if (b) { fileCacheMem.delete(id); fileCacheBytes -= b.length; } }
 async function putFileData(id, buf) {
   if (pg) await pg.query("INSERT INTO nexora_files (id, data) VALUES ($1, $2)", [id, buf]);
   else { await fsp.mkdir(FILES_DIR, { recursive: true }); await fsp.writeFile(path.join(FILES_DIR, id), buf); }
@@ -333,7 +334,7 @@ async function cleanOrphanFiles() {
     for (let i = 0; i < dead.length; i += 200) await pg.query("DELETE FROM nexora_files WHERE id = ANY($1)", [dead.slice(i, i + 200)]);
     pg.query("VACUUM nexora_files").catch(() => {});
   } else for (const id of dead) try { fs.unlinkSync(path.join(FILES_DIR, id)); } catch {}
-  for (const id of dead) { delete db.files[id]; fileCacheMem.delete(id); }
+  for (const id of dead) { delete db.files[id]; uncache(id); }
   Object.assign(fileGc, { last: Date.now(), removed: fileGc.removed + dead.length, bytes: fileGc.bytes + bytes });
   save();
   console.log(`  Limpeza: ${dead.length} arquivos sem uso apagados (${(bytes / 1048576).toFixed(1)} MB).`);
@@ -361,15 +362,42 @@ async function storageInfo() {
   return (storageCache = out);
 }
 async function getFileData(id) {
-  if (fileCacheMem.has(id)) return fileCacheMem.get(id);
+  const hit = fileCacheMem.get(id);
+  if (hit) { fileCacheMem.delete(id); fileCacheMem.set(id, hit); return hit; }      // visto agora: vai para o fim da fila
   let buf = null;
   if (pg) { const r = await pg.query("SELECT data FROM nexora_files WHERE id = $1", [id]); buf = r.rows[0] ? r.rows[0].data : null; }
   else { try { buf = await fsp.readFile(path.join(FILES_DIR, id)); } catch { buf = null; } }
-  if (buf && buf.length < 2 * 1024 * 1024) {
+  if (buf && buf.length < CACHE_FILE) {
+    uncache(id);                             // duas pessoas pediram ao mesmo tempo: conta uma vez só
     fileCacheMem.set(id, buf); fileCacheBytes += buf.length;
-    while (fileCacheBytes > 40 * 1024 * 1024) { const [k, v] = fileCacheMem.entries().next().value; fileCacheMem.delete(k); fileCacheBytes -= v.length; }
+    while (fileCacheBytes > CACHE_ALL && fileCacheMem.size > 1) uncache(fileCacheMem.keys().next().value);
   }
   return buf;
+}
+// um pedaço do arquivo, sem trazer o resto
+async function fileSlice(id, from, len) {
+  if (pg) { const r = await pg.query("SELECT substring(data FROM $2::int FOR $3::int) AS d FROM nexora_files WHERE id = $1", [id, from + 1, len]); return r.rows[0] ? r.rows[0].d : null; }
+  let h = null;
+  try {
+    h = await fsp.open(path.join(FILES_DIR, id));
+    const b = Buffer.allocUnsafe(len), { bytesRead } = await h.read(b, 0, len, from);
+    return b.subarray(0, bytesRead);
+  } catch { return null; } finally { if (h) await h.close().catch(() => {}); }
+}
+/* Arquivo grande vai em pedaços de 1 MB, no ritmo de quem baixa (com o próximo já a caminho). Antes, cada avanço num
+   vídeo trazia o arquivo inteiro do banco para a memória, mesmo que o navegador quisesse só um trecho. */
+async function sendSlices(res, id, from, to, first) {
+  let next = Promise.resolve(first);
+  for (let at = from; at <= to;) {
+    const part = await next.catch(e => { console.error("[arquivo]", e.message); return null; });
+    if (res.destroyed) return;
+    if (!part || !part.length) { res.destroy(); return; }      // falhou no meio: corta, para o navegador saber que faltou
+    at += part.length;
+    next = at <= to ? fileSlice(id, at, Math.min(SLICE, to - at + 1)) : null;
+    if (next) next.catch(() => {});                            // o erro é tratado na próxima volta
+    if (!res.write(part)) await new Promise(ok => { const go = () => { res.off("drain", go); res.off("close", go); ok(); }; res.on("drain", go); res.on("close", go); });
+  }
+  res.end();
 }
 
 let saveTimer = null, saving = false, dirty = false;
@@ -1449,6 +1477,8 @@ async function handleExport(req, res) {
 
 /* ---------- envio e download de arquivos ---------- */
 const uploadQuota = new Map(); // userId -> { bytes, n, reset }
+setInterval(() => { const now = Date.now(); for (const [k, q] of uploadQuota) if (q.reset < now) uploadQuota.delete(k); }, 30 * 60e3).unref();
+const uploads = require("./lib/envios").createQueue({ total: Math.max(50, Number(process.env.UPLOAD_MEM_MB) || 96) * 1024 * 1024 });
 const INLINE_TYPES = /^(image\/(png|jpeg|gif|webp|avif)|video\/(mp4|webm|ogg)|audio\/(mpeg|ogg|wav|webm|mp4|aac|x-m4a))$/;
 async function handleUpload(req, res) {
   const a = userFromBearer(req);
@@ -1459,6 +1489,8 @@ async function handleUpload(req, res) {
   const size = Number(req.headers["content-length"] || 0);
   if (!size) return sendJson(res, 400, { error: "Arquivo vazio." });
   if (size > limit) return sendJson(res, 413, { error: `Arquivo muito grande (máximo ${limit / 1048576} MB${priv ? "" : rankOf(user) < 3 ? " — os planos Premium aumentam o limite" : ""}).` });
+  // banco quase cheio: para de aceitar arquivos antes que nem as mensagens consigam ser gravadas (comprovante ainda entra)
+  if (!priv && pg && storageCache && storageCache.limit && storageCache.total + size > storageCache.limit * 0.95) return sendJson(res, 507, { error: "O espaço para arquivos da Auryx está cheio. Mensagens continuam funcionando; a equipe foi avisada." });
   const now = Date.now();
   let q = uploadQuota.get(user.id);
   if (!q || q.reset < now) { q = { bytes: 0, n: 0, reset: now + 3600e3 }; uploadQuota.set(user.id, q); }
@@ -1468,17 +1500,29 @@ async function handleUpload(req, res) {
   name = name.replace(/[\u0000-\u001f\\/:*?"<>|]+/g, "_").trim().slice(0, 100) || "arquivo";
   let type = String(req.headers["content-type"] || "application/octet-stream").split(";")[0].trim().toLowerCase();
   if (!/^[a-z]+\/[a-z0-9.+-]+$/.test(type)) type = "application/octet-stream";
-  const chunks = [];
-  let got = 0;
+  const turn = uploads.enter(user.id, size);
+  if (!turn) return sendJson(res, 429, { error: "Muitos arquivos ao mesmo tempo. Espere os primeiros terminarem." });
+  // conta no limite desde já: vários envios ao mesmo tempo não passam todos pela mesma brecha
+  q.n++; q.bytes += size;
+  const giveBack = () => { q.n--; q.bytes -= size; };
+  req.on("close", turn.cancel);
+  const release = await turn.ready;
+  if (!release) { giveBack(); return; }      // a pessoa desistiu enquanto esperava
+  try { await receiveUpload(req, res, { user, priv, size, name, type, now, giveBack }); }
+  finally { release(); }
+}
+async function receiveUpload(req, res, { user, priv, size, name, type, now, giveBack }) {
+  const buf = Buffer.allocUnsafe(size);      // tamanho já conhecido e conferido: uma cópia só na memória
   try {
     await new Promise((resolve, reject) => {
-      req.on("data", c => { got += c.length; if (got > limit) { reject(new Error("grande")); req.destroy(); } else chunks.push(c); });
-      req.on("end", resolve);
+      if (req.destroyed) return reject(new Error("interrompido"));
+      let got = 0;
+      req.on("data", c => { if (got + c.length > size) { reject(new Error("grande")); req.destroy(); return; } c.copy(buf, got); got += c.length; });
+      req.on("end", () => (got === size ? resolve() : reject(new Error("incompleto"))));
       req.on("error", reject);
+      req.on("close", () => reject(new Error("interrompido")));
     });
-  } catch { return sendJson(res, 413, { error: `Arquivo muito grande (máximo ${limit / 1048576} MB).` }); }
-  const buf = Buffer.concat(chunks);
-  if (!buf.length) return sendJson(res, 400, { error: "Arquivo vazio." });
+  } catch { giveBack(); if (!res.destroyed) sendJson(res, 400, { error: "O envio foi interrompido. Tente de novo." }); return; }
   if (priv) {
     // comprovante: confere o tipo pelo conteúdo real do arquivo, não só pelo nome
     const sig = buf.subarray(0, 12);
@@ -1486,12 +1530,11 @@ async function handleUpload(req, res) {
       : sig[0] === 0xff && sig[1] === 0xd8 ? "image/jpeg"
       : sig.toString("latin1", 0, 4) === "RIFF" && sig.toString("latin1", 8, 12) === "WEBP" ? "image/webp"
       : sig.toString("latin1", 0, 5) === "%PDF-" ? "application/pdf" : "";
-    if (!real) return sendJson(res, 415, { error: "Envie o comprovante como imagem (PNG, JPG, WEBP) ou PDF." });
+    if (!real) { giveBack(); return sendJson(res, 415, { error: "Envie o comprovante como imagem (PNG, JPG, WEBP) ou PDF." }); }
     type = real;
   }
   const id = crypto.randomBytes(15).toString("base64url");
-  await putFileData(id, buf);
-  q.n++; q.bytes += buf.length;
+  try { await putFileData(id, buf); } catch (e) { giveBack(); throw e; }
   db.files[id] = { o: user.id, n: name, t: type, s: buf.length, c: now };
   if (priv) { db.files[id].p = 1; db.files[id].h = crypto.createHash("sha256").update(buf).digest("hex"); }
   save();
@@ -1516,24 +1559,27 @@ async function serveFile(req, res, rawPath, overlay) {
     "cross-origin-resource-policy": forOverlay ? "cross-origin" : "same-origin", ...(overlay ? { vary: "user-agent" } : {})
   };
   if (req.headers["if-none-match"] === etag) { res.writeHead(304, headers); res.end(); return; }
-  const buf = await getFileData(m[1]);
-  if (!buf) { res.writeHead(404); res.end(); return; }
+  const id = m[1], big = meta.s >= CACHE_FILE;
+  const buf = big ? null : await getFileData(id), size = buf ? buf.length : meta.s;
   const inline = INLINE_TYPES.test(meta.t);
   headers["content-type"] = inline ? meta.t : "application/octet-stream";
   headers["content-disposition"] = `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(meta.n)}`;
   // suporte a "Range" para vídeos e áudios poderem avançar
   const range = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range || ""));
-  if (range && inline) {
-    let start = range[1] ? +range[1] : 0, end = range[2] ? +range[2] : buf.length - 1;
-    if (!range[1] && range[2]) { start = Math.max(0, buf.length - +range[2]); end = buf.length - 1; }
-    if (start >= buf.length || end < start) { res.writeHead(416, { "content-range": `bytes */${buf.length}` }); res.end(); return; }
-    end = Math.min(end, buf.length - 1);
-    res.writeHead(206, { ...headers, "accept-ranges": "bytes", "content-range": `bytes ${start}-${end}/${buf.length}`, "content-length": end - start + 1 });
-    res.end(req.method === "HEAD" ? undefined : buf.subarray(start, end + 1));
-    return;
+  let start = 0, end = size - 1;
+  const partial = !!(range && inline && (range[1] || range[2]));
+  if (partial) {
+    start = range[1] ? +range[1] : Math.max(0, size - +range[2]);
+    if (range[1] && range[2]) end = Math.min(end, +range[2]);
+    if (start >= size || end < start) { res.writeHead(416, { "content-range": `bytes */${size}` }); res.end(); return; }
   }
-  res.writeHead(200, { ...headers, "accept-ranges": "bytes", "content-length": buf.length });
-  res.end(req.method === "HEAD" ? undefined : buf);
+  // o 1º pedaço vem antes do cabeçalho: se o arquivo não existir mais, a resposta ainda pode ser "não encontrado"
+  const first = big ? await fileSlice(id, start, Math.min(SLICE, end - start + 1)) : buf;
+  if (!first || (big && !first.length)) { res.writeHead(404); res.end(); return; }
+  res.writeHead(partial ? 206 : 200, { ...headers, "accept-ranges": "bytes", ...(partial ? { "content-range": `bytes ${start}-${end}/${size}` } : {}), "content-length": end - start + 1 });
+  if (req.method === "HEAD") { res.end(); return; }
+  if (big) return sendSlices(res, id, start, end, first);
+  res.end(partial ? buf.subarray(start, end + 1) : buf);
 }
 
 const server = http.createServer(async (req, res) => {
